@@ -1,6 +1,7 @@
 import Fastify from "fastify";
 import cors from "@fastify/cors";
-import { catalogForTier, demoCategories, demoGames, demoStaffAssignments, resolveGameRelease, resolveGameReleaseFromReleases } from "./domain.js";
+import { randomUUID } from "node:crypto";
+import { catalogForTier, demoCategories, demoGames, demoStaffAssignments, demoTranslationReleases, resolveGameRelease, resolveGameReleaseFromReleases } from "./domain.js";
 import {
   authenticateAccessToken,
   closeLaunchSession,
@@ -11,11 +12,21 @@ import {
 } from "./auth.js";
 import { addBugReport, addNotifications, addSource, createSupportStore, setSourceStatus, validateSourceUrl } from "./support.js";
 import {
+  authorizeReleaseAction,
+  canDecideApprovalRequest,
   chatPermissions,
   gameSourceStatuses,
   gameSourceTypes,
+  releaseStatuses,
   routeBugReportNotifications,
+  subscriptionTiers,
   visibleChatSpaces,
+  type ApprovalRequestKind,
+  type ReleaseApprovalRequest,
+  type ReleaseWorkflowAction,
+  type ReleaseWorkflowActor,
+  type ReleaseCompatibility,
+  type TranslationRelease,
 } from "@lumatl/shared-types";
 import { createPostgresPool } from "./db/client.js";
 import { apiMigrations } from "./db/migrations.js";
@@ -26,6 +37,8 @@ const app = Fastify({ logger: true });
 await app.register(cors, { origin: true });
 const authStore = createAuthStore();
 const supportStore = createSupportStore();
+const releaseStore = new Map<string, TranslationRelease>(demoTranslationReleases.map((release) => [release.id, { ...release }]));
+const approvalStore = new Map<string, ReleaseApprovalRequest>();
 const authSecret = process.env.LUMATL_AUTH_SECRET ?? "lumatl-development-secret-change-me";
 const persistencePool = process.env.DATABASE_URL && process.env.NODE_ENV !== "test" ? createPostgresPool() : null;
 if (persistencePool) await applyMigrations(persistencePool, apiMigrations);
@@ -39,6 +52,35 @@ function bearerToken(request: { headers: Record<string, string | string[] | unde
 function authenticatedRequest(request: { headers: Record<string, string | string[] | undefined> }) {
   const token = bearerToken(request);
   return token ? authenticateAccessToken(authStore, token, authSecret) : null;
+}
+
+function actorFor(auth: NonNullable<ReturnType<typeof authenticatedRequest>>): ReleaseWorkflowActor {
+  return { user_id: auth.user.id, roles: auth.user.roles, assigned_game_ids: auth.user.assigned_game_ids };
+}
+
+function releaseStatusCode(code: string): number {
+  return ["title_scope_denied", "approval_role_required", "self_approval_denied", "not_allowed"].includes(code) ? 403 : 409;
+}
+
+function setReleaseStatus(release: TranslationRelease, status: TranslationRelease["status"]): TranslationRelease {
+  const updated = { ...release, status };
+  if (status === "published" && !updated.published_at) updated.published_at = new Date().toISOString();
+  releaseStore.set(release.id, updated);
+  return updated;
+}
+
+function createApprovalRequest(release: TranslationRelease, kind: ApprovalRequestKind, actor: ReleaseWorkflowActor): ReleaseApprovalRequest {
+  const request: ReleaseApprovalRequest = {
+    id: `approval-${randomUUID()}`,
+    release_id: release.id,
+    game_id: release.game_id,
+    kind,
+    requested_by: actor.user_id,
+    status: "pending",
+    created_at: new Date().toISOString(),
+  };
+  approvalStore.set(request.id, request);
+  return request;
 }
 
 async function resolveReleaseForRequest(gameId: string, gameVersion: string, fingerprint: string | undefined, tier: Parameters<typeof resolveGameRelease>[3]) {
@@ -93,6 +135,89 @@ app.get("/games/:id/translation", async (request, reply) => {
     game_version: version,
     selection: await resolveReleaseForRequest(id, version, fingerprint, "vip"),
   };
+});
+app.get("/releases", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  const isAdmin = auth.user.roles.includes("admin") || auth.user.roles.includes("super_admin");
+  const releases = [...releaseStore.values()].filter((release) => isAdmin || auth.user.assigned_game_ids.includes(release.game_id));
+  return { releases };
+});
+app.post("/games/:id/releases", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  const gameId = (request.params as { id: string }).id;
+  if (!demoGames.some((game) => game.id === gameId)) return reply.code(404).send({ error: "game not found" });
+  const isAdmin = auth.user.roles.includes("admin") || auth.user.roles.includes("super_admin");
+  const isPublisher = auth.user.roles.includes("publisher");
+  if (!isAdmin && (!isPublisher || !auth.user.assigned_game_ids.includes(gameId))) return reply.code(403).send({ error: "title_scope_denied" });
+  const body = (request.body ?? {}) as Partial<{ compatibility: ReleaseCompatibility; translation_version: string; package_id: string; tier: string }>;
+  const compatibility = body.compatibility;
+  const validCompatibility = compatibility && ((compatibility.kind === "exact" && Boolean(compatibility.game_version?.trim())) || (compatibility.kind === "fingerprint" && Boolean(compatibility.value?.trim())));
+  if (!validCompatibility || !body.translation_version?.trim() || !body.package_id?.trim() || !subscriptionTiers.includes(body.tier as (typeof subscriptionTiers)[number])) {
+    return reply.code(400).send({ error: "compatibility, translation_version, package_id and valid tier are required" });
+  }
+  if ([...releaseStore.values()].some((release) => release.package_id === body.package_id)) return reply.code(409).send({ error: "package_id_already_exists" });
+  const releaseSequence = Math.max(0, ...[...releaseStore.values()].filter((release) => release.game_id === gameId).map((release) => release.release_sequence)) + 1;
+  const release: TranslationRelease = {
+    id: `release-${randomUUID()}`,
+    game_id: gameId,
+    engine: "renpy",
+    compatibility,
+    translation_version: body.translation_version.trim(),
+    package_id: body.package_id.trim(),
+    tier: body.tier as TranslationRelease["tier"],
+    status: "uploaded",
+    published_at: null,
+    release_sequence: releaseSequence,
+    created_by: auth.user.id,
+  };
+  releaseStore.set(release.id, release);
+  return reply.code(201).send({ release });
+});
+app.post("/releases/:id/actions", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  const release = releaseStore.get((request.params as { id: string }).id);
+  if (!release) return reply.code(404).send({ error: "release_not_found" });
+  const action = (request.body as { action?: string } | undefined)?.action as ReleaseWorkflowAction | undefined;
+  if (!action || !releaseStatuses.includes(release.status)) return reply.code(400).send({ error: "valid action is required" });
+  const decision = authorizeReleaseAction({ action, release, actor: actorFor(auth) });
+  if (!decision.ok) return reply.code(releaseStatusCode(decision.code)).send({ error: decision.code });
+  if ("requires_approval" in decision) {
+    const approvalRequest = createApprovalRequest(release, decision.request_kind, actorFor(auth));
+    return reply.code(202).send({ approval_request: approvalRequest, release });
+  }
+  return { release: setReleaseStatus(release, decision.next_status) };
+});
+app.get("/approval-requests", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  const actor = actorFor(auth);
+  const requests = [...approvalStore.values()].filter((approval) => actor.roles.includes("admin") || actor.roles.includes("super_admin") || actor.assigned_game_ids.includes(approval.game_id));
+  return { approval_requests: requests };
+});
+app.post("/approval-requests/:id/decide", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  const approvalRequest = approvalStore.get((request.params as { id: string }).id);
+  if (!approvalRequest) return reply.code(404).send({ error: "approval_request_not_found" });
+  const actor = actorFor(auth);
+  if (!canDecideApprovalRequest(actor, approvalRequest)) return reply.code(403).send({ error: "approval_decision_denied" });
+  const decision = (request.body as { decision?: string; reason?: string } | undefined)?.decision;
+  if (decision !== "approve" && decision !== "reject") return reply.code(400).send({ error: "decision must be approve or reject" });
+  const release = releaseStore.get(approvalRequest.release_id);
+  if (!release) return reply.code(404).send({ error: "release_not_found" });
+  if (decision === "reject") {
+    const updatedRequest = { ...approvalRequest, status: "rejected" as const, decided_by: actor.user_id, decision_reason: (request.body as { reason?: string })?.reason, decided_at: new Date().toISOString() };
+    approvalStore.set(updatedRequest.id, updatedRequest);
+    return { approval_request: updatedRequest, release };
+  }
+  const transition = authorizeReleaseAction({ action: approvalRequest.kind, release, actor });
+  if (!transition.ok || "requires_approval" in transition) return reply.code(409).send({ error: transition.ok ? "invalid_state_transition" : transition.code });
+  const updatedRequest = { ...approvalRequest, status: "approved" as const, decided_by: actor.user_id, decision_reason: (request.body as { reason?: string })?.reason, decided_at: new Date().toISOString() };
+  approvalStore.set(updatedRequest.id, updatedRequest);
+  return { approval_request: updatedRequest, release: setReleaseStatus(release, transition.next_status) };
 });
 app.get("/games/:id/sources", async (request, reply) => {
   const gameId = (request.params as { id: string }).id;
