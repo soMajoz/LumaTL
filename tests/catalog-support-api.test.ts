@@ -88,5 +88,28 @@ describe("catalog, sources, reports, and chat API", () => {
     const admin = await login("admin@lumatl.local", "admin-password", "chat-admin-device");
     const adminSpaces = await app.inject({ method: "GET", url: "/chat/spaces", headers: { authorization: `Bearer ${admin.access_token}` } });
     expect(adminSpaces.json().spaces.map((item: { space: string }) => item.space)).toEqual(["administration", "publishers", "users", "moderation"]);
+
+    const thread = await app.inject({
+      method: "POST",
+      url: "/chat/threads",
+      headers: { authorization: `Bearer ${user.access_token}` },
+      payload: { space: "users", visibility: "public", game_id: "game-aurora" },
+    });
+    expect(thread.statusCode).toBe(201);
+    const message = await app.inject({
+      method: "POST",
+      url: `/chat/threads/${thread.json().thread.id}/messages`,
+      headers: { authorization: `Bearer ${user.access_token}` },
+      payload: { body: "Is this line supposed to be translated?" },
+    });
+    expect(message.statusCode).toBe(201);
+
+    const publisher = await login("publisher@lumatl.local", "publisher-password", "chat-publisher-device");
+    const publisherSpaces = await app.inject({ method: "GET", url: "/chat/spaces", headers: { authorization: `Bearer ${publisher.access_token}` } });
+    expect(publisherSpaces.json().spaces.map((item: { space: string }) => item.space)).toEqual(["publishers", "users"]);
+    const publisherThreads = await app.inject({ method: "GET", url: "/chat/threads?space=users", headers: { authorization: `Bearer ${publisher.access_token}` } });
+    expect(publisherThreads.json().threads).toEqual(expect.arrayContaining([expect.objectContaining({ id: thread.json().thread.id })]));
+    const messages = await app.inject({ method: "GET", url: `/chat/threads/${thread.json().thread.id}/messages`, headers: { authorization: `Bearer ${publisher.access_token}` } });
+    expect(messages.json().messages).toEqual(expect.arrayContaining([expect.objectContaining({ body: "Is this line supposed to be translated?" })]));
   });
 });

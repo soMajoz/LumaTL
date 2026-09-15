@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import type {
   BugReport,
   BugReportNotification,
+  ChatMessage,
+  ChatThread,
   GameSource,
   GameSourceStatus,
   GameSourceType,
@@ -11,6 +13,8 @@ export type SupportStore = {
   sources: Map<string, GameSource>;
   bugReports: Map<string, BugReport>;
   notifications: Map<string, BugReportNotification[]>;
+  chatThreads: Map<string, ChatThread>;
+  chatMessages: Map<string, ChatMessage[]>;
 };
 
 export function createSupportStore(): SupportStore {
@@ -30,6 +34,8 @@ export function createSupportStore(): SupportStore {
     sources: new Map([[source.id, source]]),
     bugReports: new Map(),
     notifications: new Map(),
+    chatThreads: new Map(),
+    chatMessages: new Map(),
   };
 }
 
@@ -98,4 +104,3 @@ export function addNotifications(store: SupportStore, notifications: readonly Bu
     }
   }
 }
-

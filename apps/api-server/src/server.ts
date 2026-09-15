@@ -15,6 +15,7 @@ import { addBugReport, addNotifications, addSource, createSupportStore, setSourc
 import {
   authorizeReleaseAction,
   canDecideApprovalRequest,
+  chatSpaces,
   chatPermissions,
   gameSourceStatuses,
   gameSourceTypes,
@@ -23,6 +24,8 @@ import {
   subscriptionTiers,
   visibleChatSpaces,
   type ApprovalRequestKind,
+  type ChatMessage,
+  type ChatThread,
   type ReleaseApprovalRequest,
   type ReleaseWorkflowAction,
   type ReleaseWorkflowActor,
@@ -34,6 +37,7 @@ import { apiMigrations } from "./db/migrations.js";
 import { applyMigrations } from "./db/runner.js";
 import { insertLaunchSession, insertRefreshToken, loadAuthStore, updateLaunchSession, upsertDevice } from "./db/auth-repository.js";
 import { insertAuditEvent } from "./db/audit-repository.js";
+import { insertBugReport, insertChatMessage, insertChatThread, insertNotification, insertSource, loadSupportStore, updateSourceStatus } from "./db/support-repository.js";
 import {
   insertApprovalRequest,
   insertRelease,
@@ -57,6 +61,7 @@ const persistencePool = process.env.DATABASE_URL && process.env.NODE_ENV !== "te
 if (persistencePool) await applyMigrations(persistencePool, apiMigrations);
 if (persistencePool) {
   await loadAuthStore(persistencePool, authStore);
+  await loadSupportStore(persistencePool, supportStore);
   releaseStore.clear();
   for (const release of await loadAllReleases(persistencePool)) releaseStore.set(release.id, release);
   for (const approvalRequest of await loadApprovalRequests(persistencePool)) approvalStore.set(approvalRequest.id, approvalRequest);
@@ -296,6 +301,7 @@ app.post("/games/:id/sources", async (request, reply) => {
     added_by: auth.user.id,
     status: isAdmin ? "approved" : "pending",
   });
+  if (persistencePool) await insertSource(persistencePool, source);
   return reply.code(201).send({ source });
 });
 app.patch("/sources/:id/status", async (request, reply) => {
@@ -306,6 +312,7 @@ app.patch("/sources/:id/status", async (request, reply) => {
   if (!status || !gameSourceStatuses.includes(status as (typeof gameSourceStatuses)[number])) return reply.code(400).send({ error: "invalid_source_status" });
   const source = setSourceStatus(supportStore, (request.params as { id: string }).id, status as (typeof gameSourceStatuses)[number]);
   if (!source) return reply.code(404).send({ error: "source_not_found" });
+  if (persistencePool) await updateSourceStatus(persistencePool, source);
   return { source };
 });
 app.post("/bug-reports", async (request, reply) => {
@@ -342,6 +349,10 @@ app.post("/bug-reports", async (request, reply) => {
   });
   const notifications = routeBugReportNotifications(report, demoStaffAssignments);
   addNotifications(supportStore, notifications);
+  if (persistencePool) {
+    await insertBugReport(persistencePool, report);
+    for (const notification of notifications) await insertNotification(persistencePool, notification);
+  }
   return reply.code(201).send({ report, notifications_created: notifications.length });
 });
 app.get("/notifications", async (request, reply) => {
@@ -374,6 +385,50 @@ app.get("/chat/spaces", async (request, reply) => {
   return {
     spaces: visibleChatSpaces(actor).map((space) => ({ space, permissions: chatPermissions(actor, space) })),
   };
+});
+app.get("/chat/threads", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  const actor = actorFor(auth);
+  const query = request.query as { space?: string };
+  if (query.space && !chatSpaces.includes(query.space as (typeof chatSpaces)[number])) return reply.code(400).send({ error: "invalid_chat_space" });
+  const visibleSpaces = query.space ? [query.space as (typeof chatSpaces)[number]] : visibleChatSpaces(actor);
+  const threads = [...supportStore.chatThreads.values()].filter((thread) => visibleSpaces.includes(thread.space) && chatPermissions(actor, thread.space, thread).can_read);
+  return { threads };
+});
+app.post("/chat/threads", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  const body = (request.body ?? {}) as Partial<{ space: string; visibility: string; game_id: string }>;
+  if (!body.space || !chatSpaces.includes(body.space as (typeof chatSpaces)[number]) || (body.visibility !== "public" && body.visibility !== "private")) return reply.code(400).send({ error: "space and visibility are required" });
+  if (body.game_id && !demoGames.some((game) => game.id === body.game_id)) return reply.code(404).send({ error: "game not found" });
+  const thread: ChatThread = { id: `thread-${randomUUID()}`, space: body.space as ChatThread["space"], visibility: body.visibility as ChatThread["visibility"], owner_user_id: auth.user.id, game_id: body.game_id };
+  if (!chatPermissions(actorFor(auth), thread.space, thread).can_write) return reply.code(403).send({ error: "chat_write_denied" });
+  supportStore.chatThreads.set(thread.id, thread);
+  if (persistencePool) await insertChatThread(persistencePool, thread);
+  return reply.code(201).send({ thread });
+});
+app.get("/chat/threads/:id/messages", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  const thread = supportStore.chatThreads.get((request.params as { id: string }).id);
+  if (!thread) return reply.code(404).send({ error: "chat_thread_not_found" });
+  if (!chatPermissions(actorFor(auth), thread.space, thread).can_read) return reply.code(403).send({ error: "chat_read_denied" });
+  return { messages: supportStore.chatMessages.get(thread.id) ?? [] };
+});
+app.post("/chat/threads/:id/messages", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  const thread = supportStore.chatThreads.get((request.params as { id: string }).id);
+  if (!thread) return reply.code(404).send({ error: "chat_thread_not_found" });
+  if (!chatPermissions(actorFor(auth), thread.space, thread).can_write) return reply.code(403).send({ error: "chat_write_denied" });
+  const body = (request.body ?? {}) as Partial<{ body: string }>;
+  if (!body.body?.trim()) return reply.code(400).send({ error: "message_body_is_required" });
+  const message: ChatMessage = { id: `message-${randomUUID()}`, thread_id: thread.id, author_user_id: auth.user.id, body: body.body.trim(), created_at: new Date().toISOString() };
+  const existing = supportStore.chatMessages.get(thread.id) ?? [];
+  supportStore.chatMessages.set(thread.id, [...existing, message]);
+  if (persistencePool) await insertChatMessage(persistencePool, message);
+  return reply.code(201).send({ message });
 });
 app.get("/games/:id", async (request) => ({ game: catalogForTier("vip").find((game) => game.id === (request.params as { id: string }).id) ?? null }));
 app.get("/updates/loader", async () => ({ version: "0.1.0", download_url: null }));

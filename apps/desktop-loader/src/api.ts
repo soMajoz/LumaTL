@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AuthenticatedUser,
   BugReport,
+  ChatMessage,
+  ChatThread,
   ChatSpace,
   DeviceRecord,
   GameCategory,
@@ -151,6 +153,31 @@ export async function loadChatSpaces(): Promise<ChatSpaceSummary[]> {
   const token = localStorage.getItem("lumatl.access_token");
   if (!token) return [];
   return (await request<{ spaces: ChatSpaceSummary[] }>("/chat/spaces", { headers: { authorization: `Bearer ${token}` } })).spaces;
+}
+
+export async function loadChatThreads(space?: string): Promise<ChatThread[]> {
+  const token = localStorage.getItem("lumatl.access_token");
+  if (!token) return [];
+  const suffix = space ? `?space=${encodeURIComponent(space)}` : "";
+  return (await request<{ threads: ChatThread[] }>(`/chat/threads${suffix}`, { headers: { authorization: `Bearer ${token}` } })).threads;
+}
+
+export async function loadChatMessages(threadId: string): Promise<ChatMessage[]> {
+  const token = localStorage.getItem("lumatl.access_token");
+  if (!token) return [];
+  return (await request<{ messages: ChatMessage[] }>(`/chat/threads/${encodeURIComponent(threadId)}/messages`, { headers: { authorization: `Bearer ${token}` } })).messages;
+}
+
+export async function createChatThread(input: { space: string; visibility: "public" | "private"; gameId?: string }): Promise<ChatThread> {
+  const token = localStorage.getItem("lumatl.access_token");
+  if (!token) throw new Error("authentication_required");
+  return (await request<{ thread: ChatThread }>("/chat/threads", { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ space: input.space, visibility: input.visibility, game_id: input.gameId }) })).thread;
+}
+
+export async function sendChatMessage(threadId: string, body: string): Promise<ChatMessage> {
+  const token = localStorage.getItem("lumatl.access_token");
+  if (!token) throw new Error("authentication_required");
+  return (await request<{ message: ChatMessage }>(`/chat/threads/${encodeURIComponent(threadId)}/messages`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ body }) })).message;
 }
 
 export async function discoverGameCandidates(): Promise<NativeCandidate[]> {

@@ -230,6 +230,15 @@ export type ChatThread = {
   game_id?: string;
 };
 
+export type ChatMessage = {
+  id: string;
+  thread_id: string;
+  author_user_id: string;
+  body: string;
+  created_at: string;
+  edited_at?: string;
+};
+
 export type ChatPermissions = {
   can_read: boolean;
   can_write: boolean;
@@ -268,6 +277,9 @@ export function chatPermissions(actor: ReleaseWorkflowActor, space: ChatSpace, t
 }
 
 export function visibleChatSpaces(actor: ReleaseWorkflowActor): ChatSpace[] {
+  if (isAdmin(actor)) return [...chatSpaces];
+  if (actor.roles.includes("moderator")) return chatSpaces.filter((space) => space !== "administration");
+  if (isTitleStaff(actor)) return ["publishers", "users"];
   return chatSpaces.filter((space) => chatPermissions(actor, space).can_read);
 }
 

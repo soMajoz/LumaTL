@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { BookOpen, ChevronDown, Download, Gamepad2, Grid2X2, Library, LogOut, Menu, Search, Settings, ShieldCheck, Sparkles, UserRound, X } from "lucide-react";
-import { createLaunchSession, discoverGameCandidates, getDeviceFingerprint, launchGame, loadCatalog, loadChatSpaces, loadCurrentUser, loadSources, loadTaxonomy, login, logout, startProvider, submitBugReport, verifyGameFolder, type NativeCandidate } from "./api";
-import type { AuthenticatedUser, GameSource } from "@lumatl/shared-types";
+import { createChatThread, createLaunchSession, discoverGameCandidates, getDeviceFingerprint, launchGame, loadCatalog, loadChatMessages, loadChatSpaces, loadChatThreads, loadCurrentUser, loadSources, loadTaxonomy, login, logout, sendChatMessage, startProvider, submitBugReport, verifyGameFolder, type NativeCandidate } from "./api";
+import type { AuthenticatedUser, ChatMessage, ChatThread, GameSource } from "@lumatl/shared-types";
 
 type Tier = "Free" | "VIP" | "Premium";
 type Game = { id: string; title: string; subtitle: string; genre: string; tier: Tier; color: string; mark: string; progress?: number; installed?: boolean; updated?: boolean };
@@ -165,9 +165,27 @@ function GameModal({ game, onClose }: { game: Game; onClose: () => void }) {
 
 function ChatView() {
   const [spaces, setSpaces] = useState<{ space: string; permissions: { can_write: boolean } }[]>([]);
-  useEffect(() => { void loadChatSpaces().then(setSpaces); }, []);
+  const [threads, setThreads] = useState<ChatThread[]>([]);
+  const [activeThread, setActiveThread] = useState<ChatThread | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [draft, setDraft] = useState("");
+  const [status, setStatus] = useState("");
+  useEffect(() => { void Promise.all([loadChatSpaces(), loadChatThreads()]).then(([nextSpaces, nextThreads]) => { setSpaces(nextSpaces); setThreads(nextThreads); }); }, []);
+  const openThread = async (thread: ChatThread) => { setActiveThread(thread); setMessages(await loadChatMessages(thread.id)); };
+  const createThread = async (space: string) => {
+    try {
+      const thread = await createChatThread({ space, visibility: "public", gameId: space === "users" ? "game-aurora" : undefined });
+      setThreads((current) => [...current, thread]);
+      await openThread(thread);
+    } catch { setStatus("You do not have permission to create a thread here."); }
+  };
+  const send = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!activeThread || !draft.trim()) return;
+    try { const message = await sendChatMessage(activeThread.id, draft.trim()); setMessages((current) => [...current, message]); setDraft(""); } catch { setStatus("Message could not be sent."); }
+  };
   const visible = spaces.length ? spaces : [{ space: "users", permissions: { can_write: true } }];
-  return <section className="profile-view"><p className="eyebrow"><BookOpen size={14} /> Communication</p><h1>Talk in the right room.</h1><p className="heading-copy">Spaces are filtered by role. Private account, payment and device data never appears in publisher discussions.</p><div className="chat-grid">{visible.map((item) => <article className="chat-card" key={item.space}><div className="chat-glyph">{item.space.slice(0, 1).toUpperCase()}</div><div><h2>{item.space[0].toUpperCase() + item.space.slice(1)}</h2><p>{item.permissions.can_write ? "You can participate here." : "Read-only for this account."}</p></div><span>Open ↗</span></article>)}</div></section>;
+  return <section className="profile-view"><p className="eyebrow"><BookOpen size={14} /> Communication</p><h1>Talk in the right room.</h1><p className="heading-copy">Spaces are filtered by role. Private account, payment and device data never appears in publisher discussions.</p><div className="chat-grid">{visible.map((item) => <article className="chat-card" key={item.space} onClick={() => { const existing = threads.find((thread) => thread.space === item.space); if (existing) void openThread(existing); else if (item.permissions.can_write) void createThread(item.space); }}><div className="chat-glyph">{item.space.slice(0, 1).toUpperCase()}</div><div><h2>{item.space[0].toUpperCase() + item.space.slice(1)}</h2><p>{threads.filter((thread) => thread.space === item.space).length ? `${threads.filter((thread) => thread.space === item.space).length} discussion(s)` : item.permissions.can_write ? "Start a discussion." : "Read-only for this account."}</p></div><span>Open ↗</span></article>)}</div>{activeThread && <article className="chat-room"><div className="chat-room-head"><div><b>{activeThread.space} discussion</b><small>{activeThread.visibility} thread</small></div><button className="text-button" onClick={() => setActiveThread(null)}>Close</button></div><div className="chat-messages">{messages.map((message) => <p key={message.id}><b>{message.author_user_id}</b>{message.body}</p>)}</div><form className="chat-compose" onSubmit={send}><input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Write a message" /><button className="button primary" type="submit">Send</button></form></article>}{status && <p className="modal-status">{status}</p>}</section>;
 }
 
 function LoginView({ onLogin }: { onLogin: (user: AuthenticatedUser) => void }) {

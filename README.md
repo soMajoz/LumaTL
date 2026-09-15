@@ -53,11 +53,15 @@ POST /games/:id/sources
 POST /bug-reports
 GET  /notifications
 GET  /chat/spaces
+GET  /chat/threads
+POST /chat/threads
+GET  /chat/threads/:id/messages
+POST /chat/threads/:id/messages
 ```
 
 `POST /launch-sessions` requires a valid access token and the device returned by login. It verifies the account status, subscription tier, device binding, game version, and latest published compatible release before creating a short-lived launch session. An uncovered version returns `translation_unavailable`; it never falls back to a nearby translation. The native host then makes one authenticated artifact request; the server refuses to issue that grant twice. With `DATABASE_URL`, users, roles, devices, refresh-token hashes and launch sessions are hydrated and written through PostgreSQL; support data remains in-memory until its repository migration.
 
-Catalog taxonomy, approved sources, structured bug reports, title-routed notifications, and role-filtered chat spaces are server-owned. Publisher source proposals remain pending until an admin approves them. A report keeps the exact game version and optional release ID; it is routed to assigned translation staff without exposing private account or device data.
+Catalog taxonomy, approved sources, structured bug reports, title-routed notifications, and role-filtered chat spaces/threads are server-owned. Publisher source proposals remain pending until an admin approves them. A report keeps the exact game version and optional release ID; it is routed to assigned translation staff without exposing private account or device data. Source proposals, reports, notifications, threads and messages are hydrated and persisted through PostgreSQL when configured.
 
 When `DATABASE_URL` is configured, the API creates a PostgreSQL pool and applies ordered migrations before listening. The runner records a SHA-256 checksum per migration, runs each new migration in a transaction, and fails closed if an applied file is changed. Release, approval, audit, auth, device and launch-session mutations are persisted through parameterized repositories, while the no-database mode remains available for tests and UI preview. Copy `apps/api-server/.env.example` for local configuration; production deployments must provision users, subscriptions, roles and title scopes explicitly rather than relying on demo accounts.
 
