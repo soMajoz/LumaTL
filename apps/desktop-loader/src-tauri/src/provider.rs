@@ -1,4 +1,20 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Deserialize)]
+pub struct ProviderArtifact {
+    pub ciphertext_base64: String,
+    pub key_base64: String,
+    pub payload: ProviderPayload,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct ProviderPayload {
+    pub algorithm: String,
+    pub nonce: String,
+    pub auth_tag: String,
+    pub ciphertext_sha256: String,
+    pub size: usize,
+}
 
 #[derive(Serialize)]
 pub struct ProviderHandle {
@@ -6,10 +22,46 @@ pub struct ProviderHandle {
     pub protocol: u8,
 }
 
+#[derive(Deserialize)]
+struct ProviderArtifactResponse {
+    provider_artifact: ProviderArtifact,
+}
+
+pub fn fetch_artifact(
+    api_base_url: &str,
+    access_token: &str,
+    launch_session_id: &str,
+) -> Result<ProviderArtifact, String> {
+    if api_base_url.contains(['\r', '\n'])
+        || access_token.trim().is_empty()
+        || launch_session_id.is_empty()
+    {
+        return Err("provider artifact request is invalid".to_string());
+    }
+    let url = format!(
+        "{}/launch-sessions/{}/artifact",
+        api_base_url.trim_end_matches('/'),
+        launch_session_id
+    );
+    ureq::post(&url)
+        .set("Authorization", &format!("Bearer {access_token}"))
+        .call()
+        .map_err(|error| format!("could not download translation artifact: {error}"))?
+        .into_json::<ProviderArtifactResponse>()
+        .map(|response| response.provider_artifact)
+        .map_err(|error| format!("could not decode translation artifact: {error}"))
+}
+
 #[cfg(windows)]
 mod windows_provider {
-    use super::ProviderHandle;
+    use super::{ProviderArtifact, ProviderHandle};
+    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::{Aes256Gcm, Nonce};
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
     use serde_json::{json, Value};
+    use sha2::{Digest, Sha256};
+    use std::collections::HashMap;
     use std::ffi::OsStr;
     use std::iter::once;
     use std::os::windows::ffi::OsStrExt;
@@ -66,7 +118,11 @@ mod windows_provider {
         }
     }
 
-    fn handle_client(handle: HANDLE, expected_token: &str) -> bool {
+    fn handle_client(
+        handle: HANDLE,
+        expected_token: &str,
+        translations: &HashMap<String, String>,
+    ) -> bool {
         while let Some(frame) = read_frame(handle) {
             let Ok(value) = serde_json::from_str::<Value>(&frame) else {
                 let _ = write_frame(
@@ -118,9 +174,10 @@ mod windows_provider {
                         .get("request_id")
                         .and_then(Value::as_str)
                         .unwrap_or("");
+                    let translated = translations.get(text).map(String::as_str).unwrap_or(text);
                     if !write_frame(
                         handle,
-                        json!({ "protocol": 1, "type": "translation", "request_id": request_id, "text": text }),
+                        json!({ "protocol": 1, "type": "translation", "request_id": request_id, "text": translated }),
                     ) {
                         return false;
                     }
@@ -140,10 +197,52 @@ mod windows_provider {
         false
     }
 
-    pub fn start(session_token: String) -> Result<ProviderHandle, String> {
+    fn decrypt_artifact(artifact: ProviderArtifact) -> Result<HashMap<String, String>, String> {
+        if artifact.payload.algorithm != "aes-256-gcm" {
+            return Err("unsupported translation artifact algorithm".to_string());
+        }
+        let ciphertext = URL_SAFE_NO_PAD
+            .decode(artifact.ciphertext_base64)
+            .map_err(|_| "invalid translation ciphertext".to_string())?;
+        let key = URL_SAFE_NO_PAD
+            .decode(artifact.key_base64)
+            .map_err(|_| "invalid translation key".to_string())?;
+        let nonce = URL_SAFE_NO_PAD
+            .decode(artifact.payload.nonce)
+            .map_err(|_| "invalid translation nonce".to_string())?;
+        let auth_tag = URL_SAFE_NO_PAD
+            .decode(artifact.payload.auth_tag)
+            .map_err(|_| "invalid translation auth tag".to_string())?;
+        if key.len() != 32
+            || nonce.len() != 12
+            || auth_tag.len() != 16
+            || artifact.payload.size != ciphertext.len()
+        {
+            return Err("invalid translation artifact dimensions".to_string());
+        }
+        let hash = format!("{:x}", Sha256::digest(&ciphertext));
+        if hash != artifact.payload.ciphertext_sha256 {
+            return Err("translation artifact hash mismatch".to_string());
+        }
+        let cipher =
+            Aes256Gcm::new_from_slice(&key).map_err(|_| "invalid translation key".to_string())?;
+        let mut authenticated_ciphertext = ciphertext;
+        authenticated_ciphertext.extend_from_slice(&auth_tag);
+        let plaintext = cipher
+            .decrypt(Nonce::from_slice(&nonce), authenticated_ciphertext.as_ref())
+            .map_err(|_| "translation artifact authentication failed".to_string())?;
+        serde_json::from_slice(&plaintext)
+            .map_err(|_| "translation artifact payload is invalid".to_string())
+    }
+
+    pub fn start(
+        session_token: String,
+        artifact: ProviderArtifact,
+    ) -> Result<ProviderHandle, String> {
         if session_token.trim().is_empty() {
             return Err("session token is required".to_string());
         }
+        let translations = decrypt_artifact(artifact)?;
         let pipe_name = format!(r"\\.\pipe\lumatl-{}", uuid_seed(&session_token));
         let thread_pipe_name = pipe_name.clone();
         thread::spawn(move || loop {
@@ -170,7 +269,7 @@ mod windows_provider {
                 ConnectNamedPipe(handle, null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED
             };
             if connected {
-                let should_stop = handle_client(handle, &session_token);
+                let should_stop = handle_client(handle, &session_token, &translations);
                 unsafe {
                     DisconnectNamedPipe(handle);
                     CloseHandle(handle);
@@ -207,13 +306,16 @@ mod windows_provider {
 
 #[cfg(not(windows))]
 mod windows_provider {
-    use super::ProviderHandle;
+    use super::{ProviderArtifact, ProviderHandle};
 
-    pub fn start(_session_token: String) -> Result<ProviderHandle, String> {
+    pub fn start(
+        _session_token: String,
+        _artifact: ProviderArtifact,
+    ) -> Result<ProviderHandle, String> {
         Err("named pipe provider is supported by the Windows desktop build".to_string())
     }
 }
 
-pub fn start(session_token: String) -> Result<ProviderHandle, String> {
-    windows_provider::start(session_token)
+pub fn start(session_token: String, artifact: ProviderArtifact) -> Result<ProviderHandle, String> {
+    windows_provider::start(session_token, artifact)
 }

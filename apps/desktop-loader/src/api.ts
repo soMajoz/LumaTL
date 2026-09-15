@@ -115,8 +115,19 @@ export async function createLaunchSession(input: { gameId: string; gameVersion: 
   });
 }
 
-export async function startProvider(providerSessionToken: string): Promise<{ pipe_name: string; protocol: number }> {
-  return invoke("start_provider", { sessionToken: providerSessionToken });
+export async function startProvider(providerSessionToken: string, launchSessionId: string): Promise<{ pipe_name: string; protocol: number }> {
+  const accessToken = localStorage.getItem("lumatl.access_token");
+  if (!accessToken) throw new Error("authentication_required");
+  return invoke("start_provider", { apiBaseUrl: apiBase, accessToken, launchSessionId, sessionToken: providerSessionToken });
+}
+
+export async function launchGame(input: { gamePath: string; executable: string; pipeName: string; sessionToken: string }): Promise<{ process_id: number; bootstrap_path: string }> {
+  return invoke("launch_game", {
+    gamePath: input.gamePath,
+    executable: input.executable,
+    pipeName: input.pipeName,
+    sessionToken: input.sessionToken,
+  });
 }
 
 export async function submitBugReport(input: { gameId: string; gameVersion: string; releaseId?: string; title: string; description: string; diagnosticConsent: boolean }): Promise<BugReport> {

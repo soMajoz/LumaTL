@@ -41,6 +41,26 @@ describe("authenticated launch sessions", () => {
       online_check: { required: true, verified: true },
     });
     expect(launch.json().session.provider_session_token).toBeUndefined();
+
+    const artifact = await app.inject({
+      method: "POST",
+      url: `/launch-sessions/${launch.json().session.id}/artifact`,
+      headers: { authorization: `Bearer ${credentials.access_token}` },
+    });
+    expect(artifact.statusCode).toBe(200);
+    expect(artifact.json().provider_artifact).toMatchObject({
+      payload: { algorithm: "aes-256-gcm" },
+      ciphertext_base64: expect.any(String),
+      key_base64: expect.any(String),
+    });
+
+    const replay = await app.inject({
+      method: "POST",
+      url: `/launch-sessions/${launch.json().session.id}/artifact`,
+      headers: { authorization: `Bearer ${credentials.access_token}` },
+    });
+    expect(replay.statusCode).toBe(409);
+    expect(replay.json()).toEqual({ error: "provider_artifact_already_issued" });
   });
 
   it("does not create a session for an uncovered game version", async () => {

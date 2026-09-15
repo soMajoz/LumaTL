@@ -372,6 +372,12 @@ export type TranslationPayload = {
   size: number;
 };
 
+export type ProviderArtifactGrant = {
+  ciphertext_base64: string;
+  key_base64: string;
+  payload: TranslationPayload;
+};
+
 export type TranslationPackageManifest = {
   package_id: string;
   game_id: string;

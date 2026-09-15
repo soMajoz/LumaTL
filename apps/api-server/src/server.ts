@@ -31,7 +31,16 @@ import {
 import { createPostgresPool } from "./db/client.js";
 import { apiMigrations } from "./db/migrations.js";
 import { applyMigrations } from "./db/runner.js";
-import { loadPublishedReleases } from "./db/release-repository.js";
+import {
+  insertApprovalRequest,
+  insertRelease,
+  loadAllReleases,
+  loadApprovalRequests,
+  loadPublishedReleases,
+  updateApprovalRequest,
+  updateReleaseStatus,
+} from "./db/release-repository.js";
+import { createProviderArtifact } from "./translation-artifacts.js";
 
 const app = Fastify({ logger: true });
 await app.register(cors, { origin: true });
@@ -39,9 +48,15 @@ const authStore = createAuthStore();
 const supportStore = createSupportStore();
 const releaseStore = new Map<string, TranslationRelease>(demoTranslationReleases.map((release) => [release.id, { ...release }]));
 const approvalStore = new Map<string, ReleaseApprovalRequest>();
+const providerArtifactIssued = new Set<string>();
 const authSecret = process.env.LUMATL_AUTH_SECRET ?? "lumatl-development-secret-change-me";
 const persistencePool = process.env.DATABASE_URL && process.env.NODE_ENV !== "test" ? createPostgresPool() : null;
 if (persistencePool) await applyMigrations(persistencePool, apiMigrations);
+if (persistencePool) {
+  releaseStore.clear();
+  for (const release of await loadAllReleases(persistencePool)) releaseStore.set(release.id, release);
+  for (const approvalRequest of await loadApprovalRequests(persistencePool)) approvalStore.set(approvalRequest.id, approvalRequest);
+}
 
 function bearerToken(request: { headers: Record<string, string | string[] | undefined> }): string | null {
   const header = request.headers.authorization;
@@ -62,14 +77,15 @@ function releaseStatusCode(code: string): number {
   return ["title_scope_denied", "approval_role_required", "self_approval_denied", "not_allowed"].includes(code) ? 403 : 409;
 }
 
-function setReleaseStatus(release: TranslationRelease, status: TranslationRelease["status"]): TranslationRelease {
+async function setReleaseStatus(release: TranslationRelease, status: TranslationRelease["status"]): Promise<TranslationRelease> {
   const updated = { ...release, status };
   if (status === "published" && !updated.published_at) updated.published_at = new Date().toISOString();
   releaseStore.set(release.id, updated);
+  if (persistencePool) await updateReleaseStatus(persistencePool, updated);
   return updated;
 }
 
-function createApprovalRequest(release: TranslationRelease, kind: ApprovalRequestKind, actor: ReleaseWorkflowActor): ReleaseApprovalRequest {
+async function createApprovalRequest(release: TranslationRelease, kind: ApprovalRequestKind, actor: ReleaseWorkflowActor): Promise<ReleaseApprovalRequest> {
   const request: ReleaseApprovalRequest = {
     id: `approval-${randomUUID()}`,
     release_id: release.id,
@@ -80,6 +96,7 @@ function createApprovalRequest(release: TranslationRelease, kind: ApprovalReques
     created_at: new Date().toISOString(),
   };
   approvalStore.set(request.id, request);
+  if (persistencePool) await insertApprovalRequest(persistencePool, request);
   return request;
 }
 
@@ -173,6 +190,7 @@ app.post("/games/:id/releases", async (request, reply) => {
     created_by: auth.user.id,
   };
   releaseStore.set(release.id, release);
+  if (persistencePool) await insertRelease(persistencePool, release);
   return reply.code(201).send({ release });
 });
 app.post("/releases/:id/actions", async (request, reply) => {
@@ -185,10 +203,10 @@ app.post("/releases/:id/actions", async (request, reply) => {
   const decision = authorizeReleaseAction({ action, release, actor: actorFor(auth) });
   if (!decision.ok) return reply.code(releaseStatusCode(decision.code)).send({ error: decision.code });
   if ("requires_approval" in decision) {
-    const approvalRequest = createApprovalRequest(release, decision.request_kind, actorFor(auth));
+    const approvalRequest = await createApprovalRequest(release, decision.request_kind, actorFor(auth));
     return reply.code(202).send({ approval_request: approvalRequest, release });
   }
-  return { release: setReleaseStatus(release, decision.next_status) };
+  return { release: await setReleaseStatus(release, decision.next_status) };
 });
 app.get("/approval-requests", async (request, reply) => {
   const auth = authenticatedRequest(request);
@@ -211,13 +229,15 @@ app.post("/approval-requests/:id/decide", async (request, reply) => {
   if (decision === "reject") {
     const updatedRequest = { ...approvalRequest, status: "rejected" as const, decided_by: actor.user_id, decision_reason: (request.body as { reason?: string })?.reason, decided_at: new Date().toISOString() };
     approvalStore.set(updatedRequest.id, updatedRequest);
+    if (persistencePool) await updateApprovalRequest(persistencePool, updatedRequest);
     return { approval_request: updatedRequest, release };
   }
   const transition = authorizeReleaseAction({ action: approvalRequest.kind, release, actor });
   if (!transition.ok || "requires_approval" in transition) return reply.code(409).send({ error: transition.ok ? "invalid_state_transition" : transition.code });
   const updatedRequest = { ...approvalRequest, status: "approved" as const, decided_by: actor.user_id, decision_reason: (request.body as { reason?: string })?.reason, decided_at: new Date().toISOString() };
   approvalStore.set(updatedRequest.id, updatedRequest);
-  return { approval_request: updatedRequest, release: setReleaseStatus(release, transition.next_status) };
+  if (persistencePool) await updateApprovalRequest(persistencePool, updatedRequest);
+  return { approval_request: updatedRequest, release: await setReleaseStatus(release, transition.next_status) };
 });
 app.get("/games/:id/sources", async (request, reply) => {
   const gameId = (request.params as { id: string }).id;
@@ -301,6 +321,24 @@ app.get("/notifications", async (request, reply) => {
   if (!auth) return reply.code(401).send({ error: "authentication_required" });
   return { notifications: supportStore.notifications.get(auth.user.id) ?? [] };
 });
+app.get("/admin/notifications", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  const elevated = auth.user.roles.includes("admin") || auth.user.roles.includes("super_admin") || auth.user.roles.includes("moderator");
+  const assigned = new Set(auth.user.assigned_game_ids);
+  if (!elevated && !auth.user.roles.some((role) => ["publisher", "translator", "reviewer"].includes(role))) return reply.code(403).send({ error: "operational_visibility_denied" });
+  const notifications = [...supportStore.notifications.values()].flat().filter((notification) => elevated || assigned.has(notification.game_id));
+  return { notifications };
+});
+app.get("/admin/bug-reports", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  const elevated = auth.user.roles.includes("admin") || auth.user.roles.includes("super_admin") || auth.user.roles.includes("moderator");
+  const assigned = new Set(auth.user.assigned_game_ids);
+  if (!elevated && !auth.user.roles.some((role) => ["publisher", "translator", "reviewer"].includes(role))) return reply.code(403).send({ error: "operational_visibility_denied" });
+  const reports = [...supportStore.bugReports.values()].filter((report) => elevated || assigned.has(report.game_id));
+  return { bug_reports: reports };
+});
 app.get("/chat/spaces", async (request, reply) => {
   const auth = authenticatedRequest(request);
   if (!auth) return reply.code(401).send({ error: "authentication_required" });
@@ -325,7 +363,6 @@ app.post("/launch-sessions", async (request, reply) => {
   const selection = await resolveReleaseForRequest(body.game_id, body.game_version, body.fingerprint, auth.user.subscription_tier);
   if (!selection) return reply.code(404).send({ error: "game not found" });
   if (!selection.release) return reply.code(409).send({ error: "translation_unavailable", reason: selection.reason });
-
   const grant = createLaunchSession(authStore, {
     user_id: auth.user.id,
     device_id: auth.device.id,
@@ -339,6 +376,21 @@ app.post("/launch-sessions", async (request, reply) => {
     release: selection.release,
     online_check: { required: true, verified: true },
   });
+});
+app.post("/launch-sessions/:id/artifact", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  const sessionId = (request.params as { id: string }).id;
+  const session = authStore.launchSessions.get(sessionId);
+  if (!session || session.user_id !== auth.user.id || session.device_id !== auth.device.id) return reply.code(404).send({ error: "launch_session_not_found" });
+  if (session.status !== "active" || Date.parse(session.expires_at) <= Date.now()) return reply.code(409).send({ error: "launch_session_expired" });
+  if (providerArtifactIssued.has(session.id)) return reply.code(409).send({ error: "provider_artifact_already_issued" });
+  const release = releaseStore.get(session.release_id);
+  if (!release) return reply.code(404).send({ error: "release_not_found" });
+  const providerArtifact = createProviderArtifact(release.package_id);
+  if (!providerArtifact) return reply.code(503).send({ error: "translation_artifact_unavailable" });
+  providerArtifactIssued.add(session.id);
+  return { provider_artifact: providerArtifact };
 });
 app.post("/launch-sessions/:id/close", async (request, reply) => {
   const auth = authenticatedRequest(request);

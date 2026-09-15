@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { BookOpen, ChevronDown, Download, Gamepad2, Grid2X2, Library, LogOut, Menu, Search, Settings, ShieldCheck, Sparkles, UserRound, X } from "lucide-react";
-import { createLaunchSession, discoverGameCandidates, getDeviceFingerprint, loadCatalog, loadChatSpaces, loadCurrentUser, loadSources, loadTaxonomy, login, logout, startProvider, submitBugReport, verifyGameFolder, type NativeCandidate } from "./api";
+import { createLaunchSession, discoverGameCandidates, getDeviceFingerprint, launchGame, loadCatalog, loadChatSpaces, loadCurrentUser, loadSources, loadTaxonomy, login, logout, startProvider, submitBugReport, verifyGameFolder, type NativeCandidate } from "./api";
 import type { AuthenticatedUser, GameSource } from "@lumatl/shared-types";
 
 type Tier = "Free" | "VIP" | "Premium";
@@ -96,7 +96,7 @@ function GameModal({ game, onClose }: { game: Game; onClose: () => void }) {
   const [sources, setSources] = useState<GameSource[]>([]);
   const [candidates, setCandidates] = useState<NativeCandidate[]>([]);
   const [manualPath, setManualPath] = useState("");
-  const [verified, setVerified] = useState<{ path: string; version: string; fingerprint?: string } | null>(null);
+  const [verified, setVerified] = useState<{ path: string; version: string; fingerprint?: string; executable?: string } | null>(null);
   const [status, setStatus] = useState("");
   const [reporting, setReporting] = useState(false);
   const [reportTitle, setReportTitle] = useState("Missing translation");
@@ -123,7 +123,7 @@ function GameModal({ game, onClose }: { game: Game; onClose: () => void }) {
         setStatus(result.reasons.join(" · ") || "Folder verification failed.");
         return;
       }
-      setVerified({ path: result.path, version: result.detected_version, fingerprint: result.fingerprint ?? undefined });
+      setVerified({ path: result.path, version: result.detected_version, fingerprint: result.fingerprint ?? undefined, executable: result.executables[0] });
       setStatus(`Verified Ren'Py installation · version ${result.detected_version}`);
     } catch {
       setStatus("Native verification is available in the desktop build; enter a confirmed folder there.");
@@ -135,10 +135,15 @@ function GameModal({ game, onClose }: { game: Game; onClose: () => void }) {
       setStatus("Verify the game folder before launch.");
       return;
     }
+    if (!verified.executable) {
+      setStatus("The folder is verified, but no Windows game executable was found.");
+      return;
+    }
     try {
       const result = await createLaunchSession({ gameId: game.id, gameVersion: verified.version, fingerprint: verified.fingerprint });
-      const provider = await startProvider(result.provider_session_token);
-      setStatus(`Online check passed · release ${result.release.id} selected automatically · provider ${provider.pipe_name}`);
+      const provider = await startProvider(result.provider_session_token, result.session.id);
+      const launched = await launchGame({ gamePath: verified.path, executable: verified.executable, pipeName: provider.pipe_name, sessionToken: result.provider_session_token });
+      setStatus(`Online check passed · release ${result.release.id} selected automatically · game process ${launched.process_id}`);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Online launch check failed.");
     }

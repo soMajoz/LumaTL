@@ -72,6 +72,12 @@ describe("catalog, sources, reports, and chat API", () => {
     const publisher = await login("publisher@lumatl.local", "publisher-password", "bug-publisher-device");
     const notifications = await app.inject({ method: "GET", url: "/notifications", headers: { authorization: `Bearer ${publisher.access_token}` } });
     expect(notifications.json().notifications).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "bug_report" })]));
+
+    const admin = await login("admin@lumatl.local", "admin-password", "bug-admin-device");
+    const adminReports = await app.inject({ method: "GET", url: "/admin/bug-reports", headers: { authorization: `Bearer ${admin.access_token}` } });
+    expect(adminReports.json().bug_reports).toEqual(expect.arrayContaining([expect.objectContaining({ id: response.json().report.id })]));
+    const adminNotifications = await app.inject({ method: "GET", url: "/admin/notifications", headers: { authorization: `Bearer ${admin.access_token}` } });
+    expect(adminNotifications.json().notifications).toEqual(expect.arrayContaining([expect.objectContaining({ report_id: response.json().report.id })]));
   });
 
   it("exposes only the chat spaces allowed by the account role", async () => {

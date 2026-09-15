@@ -4,6 +4,8 @@ use std::env;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::thread;
 
 mod provider;
 
@@ -12,6 +14,7 @@ struct RuntimeInfo {
     provider: &'static str,
     strategy: &'static str,
     translation_files_written: bool,
+    injection: &'static str,
 }
 
 #[tauri::command]
@@ -20,6 +23,7 @@ fn runtime_info() -> RuntimeInfo {
         provider: "LumaTL local provider",
         strategy: "renpy_memory_provider",
         translation_files_written: false,
+        injection: "temporary_bootstrap_removed_after_exit",
     }
 }
 
@@ -272,8 +276,95 @@ fn device_fingerprint() -> String {
 }
 
 #[tauri::command]
-fn start_provider(session_token: String) -> Result<provider::ProviderHandle, String> {
-    provider::start(session_token)
+fn start_provider(
+    api_base_url: String,
+    access_token: String,
+    launch_session_id: String,
+    session_token: String,
+) -> Result<provider::ProviderHandle, String> {
+    let artifact = provider::fetch_artifact(&api_base_url, &access_token, &launch_session_id)?;
+    provider::start(session_token, artifact)
+}
+
+#[derive(Serialize)]
+struct GameLaunchHandle {
+    process_id: u32,
+    bootstrap_path: String,
+}
+
+fn canonicalize_launch_target(
+    root: &Path,
+    executable: &Path,
+) -> Result<(PathBuf, PathBuf), String> {
+    let canonical_root =
+        fs::canonicalize(root).map_err(|_| "game folder does not exist".to_string())?;
+    let canonical_executable =
+        fs::canonicalize(executable).map_err(|_| "game executable does not exist".to_string())?;
+    if !canonical_executable.starts_with(&canonical_root) {
+        return Err("game executable must be inside the verified game folder".to_string());
+    }
+    if canonical_executable
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.eq_ignore_ascii_case("exe"))
+        != Some(true)
+    {
+        return Err("only Windows executables can be launched".to_string());
+    }
+    Ok((canonical_root, canonical_executable))
+}
+
+#[tauri::command]
+fn launch_game(
+    game_path: String,
+    executable: String,
+    pipe_name: String,
+    session_token: String,
+) -> Result<GameLaunchHandle, String> {
+    if !pipe_name.starts_with(r"\\.\pipe\") || session_token.trim().is_empty() {
+        return Err("provider launch grant is invalid".to_string());
+    }
+    let (root, executable) =
+        canonicalize_launch_target(Path::new(&game_path), Path::new(&executable))?;
+    if !has_renpy_signal(&root) {
+        return Err("the selected folder is not a verified Ren'Py installation".to_string());
+    }
+
+    let bootstrap = root.join("game").join("zz_lumatl_bootstrap.rpy");
+    let bootstrap_cache = root.join("game").join("zz_lumatl_bootstrap.rpyc");
+    if bootstrap.exists() || bootstrap_cache.exists() {
+        return Err("a LumaTL bootstrap file already exists in this game".to_string());
+    }
+    const BOOTSTRAP: &str =
+        include_str!("../../../../packages/renpy-adapter/bootstrap/lumatl_bootstrap.rpy");
+    fs::write(&bootstrap, BOOTSTRAP)
+        .map_err(|_| "could not prepare the temporary Ren'Py bootstrap".to_string())?;
+
+    let mut child = match Command::new(&executable)
+        .current_dir(&root)
+        .env("LUMATL_PIPE_NAME", &pipe_name)
+        .env("LUMATL_SESSION_TOKEN", &session_token)
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = fs::remove_file(&bootstrap);
+            return Err(format!("could not start the game: {error}"));
+        }
+    };
+    let process_id = child.id();
+    let cleanup_bootstrap = bootstrap.clone();
+    let cleanup_cache = bootstrap_cache.clone();
+    thread::spawn(move || {
+        let _ = child.wait();
+        let _ = fs::remove_file(cleanup_bootstrap);
+        let _ = fs::remove_file(cleanup_cache);
+    });
+
+    Ok(GameLaunchHandle {
+        process_id,
+        bootstrap_path: bootstrap.to_string_lossy().to_string(),
+    })
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -284,7 +375,8 @@ pub fn run() {
             discover_game_candidates,
             verify_game_folder,
             device_fingerprint,
-            start_provider
+            start_provider,
+            launch_game
         ])
         .run(tauri::generate_context!())
         .expect("error while running LumaTL");

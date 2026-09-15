@@ -1,21 +1,12 @@
-import type { TranslationRelease } from "@lumatl/shared-types";
+import type { ReleaseApprovalRequest, TranslationRelease } from "@lumatl/shared-types";
 
 export type ReleaseRepositoryClient = {
   query(text: string, values?: readonly unknown[]): Promise<{ rows: readonly Record<string, unknown>[] }>;
 };
 
-export async function loadPublishedReleases(client: ReleaseRepositoryClient, gameId: string): Promise<TranslationRelease[]> {
-  const result = await client.query(
-    `SELECT r.id, r.game_id, r.created_by, r.translation_version, r.package_id, r.tier, r.status,
-            r.published_at, r.release_sequence, c.kind, c.game_version, c.fingerprint
-       FROM translation_releases r
-       JOIN release_compatibilities c ON c.release_id = r.id
-      WHERE r.game_id = $1 AND r.status = 'published'
-      ORDER BY r.published_at DESC, r.release_sequence DESC, r.id ASC`,
-    [gameId],
-  );
+function mapReleaseRows(rows: readonly Record<string, unknown>[]): TranslationRelease[] {
   const releases = new Map<string, TranslationRelease>();
-  for (const row of result.rows) {
+  for (const row of rows) {
     if (releases.has(String(row.id))) continue;
     const compatibility = row.kind === "fingerprint"
       ? { kind: "fingerprint" as const, value: String(row.fingerprint) }
@@ -35,4 +26,77 @@ export async function loadPublishedReleases(client: ReleaseRepositoryClient, gam
     });
   }
   return [...releases.values()];
+}
+
+async function queryReleases(client: ReleaseRepositoryClient, gameId?: string, publishedOnly = false): Promise<TranslationRelease[]> {
+  const result = await client.query(
+    `SELECT r.id, r.game_id, r.created_by, r.translation_version, r.package_id, r.tier, r.status,
+            r.published_at, r.release_sequence, c.kind, c.game_version, c.fingerprint
+       FROM translation_releases r
+       JOIN release_compatibilities c ON c.release_id = r.id
+      WHERE ${gameId ? "r.game_id = $1 AND " : ""}${publishedOnly ? "r.status = 'published'" : "TRUE"}
+      ORDER BY r.published_at DESC, r.release_sequence DESC, r.id ASC`,
+    gameId ? [gameId] : [],
+  );
+  return mapReleaseRows(result.rows);
+}
+
+export function loadPublishedReleases(client: ReleaseRepositoryClient, gameId: string): Promise<TranslationRelease[]> {
+  return queryReleases(client, gameId, true);
+}
+
+export function loadAllReleases(client: ReleaseRepositoryClient): Promise<TranslationRelease[]> {
+  return queryReleases(client);
+}
+
+export async function insertRelease(client: ReleaseRepositoryClient, release: TranslationRelease): Promise<void> {
+  await client.query(
+    `INSERT INTO translation_releases
+      (id, game_id, created_by, package_id, translation_version, tier, status, release_sequence, published_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+    [release.id, release.game_id, release.created_by, release.package_id, release.translation_version, release.tier, release.status, release.release_sequence, release.published_at],
+  );
+  await client.query(
+    `INSERT INTO release_compatibilities (id, release_id, kind, game_version, fingerprint)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [`compat-${release.id}`, release.id, release.compatibility.kind, release.compatibility.kind === "exact" ? release.compatibility.game_version : null, release.compatibility.kind === "fingerprint" ? release.compatibility.value : null],
+  );
+}
+
+export async function updateReleaseStatus(client: ReleaseRepositoryClient, release: TranslationRelease): Promise<void> {
+  await client.query(
+    `UPDATE translation_releases SET status = $1, published_at = $2, updated_at = NOW() WHERE id = $3`,
+    [release.status, release.published_at, release.id],
+  );
+}
+
+export async function loadApprovalRequests(client: ReleaseRepositoryClient): Promise<ReleaseApprovalRequest[]> {
+  const result = await client.query(`SELECT id, release_id, game_id, kind, requested_by, status, decided_by, decision_reason, created_at, decided_at FROM approval_requests ORDER BY created_at ASC`);
+  return result.rows.map((row) => ({
+    id: String(row.id),
+    release_id: String(row.release_id),
+    game_id: String(row.game_id),
+    kind: row.kind as ReleaseApprovalRequest["kind"],
+    requested_by: String(row.requested_by),
+    status: row.status as ReleaseApprovalRequest["status"],
+    decided_by: row.decided_by ? String(row.decided_by) : undefined,
+    decision_reason: row.decision_reason ? String(row.decision_reason) : undefined,
+    created_at: row.created_at ? new Date(String(row.created_at)).toISOString() : undefined,
+    decided_at: row.decided_at ? new Date(String(row.decided_at)).toISOString() : undefined,
+  }));
+}
+
+export async function insertApprovalRequest(client: ReleaseRepositoryClient, request: ReleaseApprovalRequest): Promise<void> {
+  await client.query(
+    `INSERT INTO approval_requests (id, release_id, game_id, kind, requested_by, status, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [request.id, request.release_id, request.game_id, request.kind, request.requested_by, request.status, request.created_at],
+  );
+}
+
+export async function updateApprovalRequest(client: ReleaseRepositoryClient, request: ReleaseApprovalRequest): Promise<void> {
+  await client.query(
+    `UPDATE approval_requests SET status = $1, decided_by = $2, decision_reason = $3, decided_at = $4 WHERE id = $5`,
+    [request.status, request.decided_by ?? null, request.decision_reason ?? null, request.decided_at ?? null, request.id],
+  );
 }
