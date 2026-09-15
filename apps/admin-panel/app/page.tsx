@@ -1,5 +1,81 @@
-import { Archive, BookOpen, ChevronRight, CircleUserRound, FileCheck2, LayoutDashboard, Package, Plus, Search, Settings, Users } from "lucide-react";
-const rows = [{ title: "Afterlight Protocol", version: "0.9.4", tier: "VIP", status: "Published", date: "Sep 12, 2026" }, { title: "Velvet Season", version: "2.0.1", tier: "Premium", status: "Internal test", date: "Sep 09, 2026" }, { title: "Aurora Letters", version: "1.2.0", tier: "Free", status: "Published", date: "Aug 28, 2026" }, { title: "Small Hours", version: "1.0.0", tier: "Free", status: "Draft", date: "Aug 21, 2026" }];
-export default function Admin() { return <div className="admin-shell"><aside><div className="admin-brand"><span>◌</span><b>Luma<span>TL</span></b><small>control room</small></div><p className="admin-label">Overview</p><AdminNav icon={<LayoutDashboard size={16} />} text="Dashboard" active /><AdminNav icon={<BookOpen size={16} />} text="Games" /><AdminNav icon={<Package size={16} />} text="Translation packages" /><AdminNav icon={<Users size={16} />} text="Users & subscriptions" /><p className="admin-label second">System</p><AdminNav icon={<Archive size={16} />} text="Release archive" /><AdminNav icon={<Settings size={16} />} text="Settings" /><div className="admin-user"><CircleUserRound size={20} /><span><b>Alex Admin</b><small>Content manager</small></span><ChevronRight size={14} /></div></aside><main><header><div><span className="crumb">LumaTL / Control room</span><h1>Good evening, Alex.</h1></div><div className="admin-header-right"><button className="search-button"><Search size={16} />Search</button><div className="admin-avatar">AA</div></div></header><div className="admin-content"><div className="dashboard-heading"><div><p className="eyebrow">Release overview</p><h2>Translation packages</h2></div><button className="create-button"><Plus size={16} />New package</button></div><div className="stats"><Stat label="Published packages" value="24" change="+4 this month" /><Stat label="Active subscribers" value="1,284" change="+12.8%" /><Stat label="Pending review" value="03" change="Needs attention" warn /></div><section className="table-section"><div className="table-heading"><div><h3>Recent releases</h3><span>Managed translation packages</span></div><button className="filter-button">All statuses⌄</button></div><table><thead><tr><th>Package</th><th>Tier</th><th>Status</th><th>Published</th><th></th></tr></thead><tbody>{rows.map((row) => <tr key={row.title}><td><div className="package-name"><div className="package-icon">{row.title.slice(0, 2).toUpperCase()}</div><span><b>{row.title}</b><small>Ren'Py · v{row.version}</small></span></div></td><td><span className={`admin-tier ${row.tier.toLowerCase()}`}>{row.tier}</span></td><td><span className={`status ${row.status.toLowerCase().replace(' ', '-')}`}><i />{row.status}</span></td><td className="date">{row.date}</td><td><button className="row-more">•••</button></td></tr>)}</tbody></table></section></div></main></div>; }
+"use client";
+
+import { Archive, BookOpen, Check, ChevronRight, CircleUserRound, FileCheck2, LayoutDashboard, Package, Plus, Search, Settings, Users, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+
+type Release = { id: string; game_id: string; translation_version: string; tier: string; status: string; published_at: string | null; created_by: string };
+type ApprovalRequest = { id: string; release_id: string; game_id: string; kind: string; requested_by: string; status: string; created_at?: string };
+
+const apiBase = process.env.NEXT_PUBLIC_LUMATL_API_URL ?? "http://127.0.0.1:4317";
+const titleNames: Record<string, string> = { "game-aurora": "Aurora Letters", "game-afterlight": "Afterlight Protocol", "game-velvet": "Velvet Season" };
+
+async function request<T>(path: string, token: string, options: RequestInit = {}): Promise<T> {
+  const response = await fetch(`${apiBase}${path}`, { ...options, headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...(options.headers ?? {}) } });
+  if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? `API ${response.status}`);
+  return response.json() as Promise<T>;
+}
+
+export default function Admin() {
+  const [token, setToken] = useState<string | null>(null);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [loginError, setLoginError] = useState("");
+  const [releases, setReleases] = useState<Release[]>([]);
+  const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => { setToken(localStorage.getItem("lumatl.admin_access_token")); }, []);
+  const load = async (accessToken: string) => {
+    setLoading(true);
+    setError("");
+    try {
+      const [releaseData, approvalData] = await Promise.all([
+        request<{ releases: Release[] }>("/releases", accessToken),
+        request<{ approval_requests: ApprovalRequest[] }>("/approval-requests", accessToken),
+      ]);
+      setReleases(releaseData.releases);
+      setApprovals(approvalData.approval_requests);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not load control room.");
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { if (token) void load(token); }, [token]);
+
+  const signIn = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setLoginError("");
+    try {
+      const response = await fetch(`${apiBase}/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password, device_name: "LumaTL control room", device_fingerprint: `admin-panel-${email}` }) });
+      if (!response.ok) throw new Error("invalid_credentials");
+      const data = await response.json() as { access_token: string };
+      localStorage.setItem("lumatl.admin_access_token", data.access_token);
+      setToken(data.access_token);
+    } catch {
+      setLoginError("Sign in with an admin or super-admin account.");
+    }
+  };
+  const decide = async (approval: ApprovalRequest, decision: "approve" | "reject") => {
+    if (!token) return;
+    await request(`/approval-requests/${approval.id}/decide`, token, { method: "POST", body: JSON.stringify({ decision }) });
+    await load(token);
+  };
+  const directApprove = async (release: Release) => {
+    if (!token) return;
+    await request(`/releases/${release.id}/actions`, token, { method: "POST", body: JSON.stringify({ action: "approve" }) });
+    await load(token);
+  };
+  const pendingApprovals = useMemo(() => approvals.filter((approval) => approval.status === "pending"), [approvals]);
+  if (!token) return <LoginView email={email} password={password} error={loginError} onEmail={setEmail} onPassword={setPassword} onSubmit={signIn} />;
+
+  return <div className="admin-shell"><aside><div className="admin-brand"><span>◌</span><b>Luma<span>TL</span></b><small>control room</small></div><p className="admin-label">Overview</p><AdminNav icon={<LayoutDashboard size={16} />} text="Dashboard" active /><AdminNav icon={<BookOpen size={16} />} text="Games" /><AdminNav icon={<Package size={16} />} text="Translation packages" /><AdminNav icon={<Users size={16} />} text="Users & subscriptions" /><p className="admin-label second">System</p><AdminNav icon={<Archive size={16} />} text="Release archive" /><AdminNav icon={<Settings size={16} />} text="Settings" /><div className="admin-user"><CircleUserRound size={20} /><span><b>Authenticated admin</b><small>Approval authority</small></span><ChevronRight size={14} /></div></aside><main><header><div><span className="crumb">LumaTL / Control room</span><h1>Release control room.</h1></div><div className="admin-header-right"><button className="search-button"><Search size={16} />Search</button><div className="admin-avatar">AA</div></div></header><div className="admin-content"><div className="dashboard-heading"><div><p className="eyebrow">Approval overview</p><h2>Translation packages</h2></div><button className="create-button"><Plus size={16} />New package</button></div><div className="stats"><Stat label="Visible releases" value={String(releases.length)} change={loading ? "Refreshing" : "Live from API"} /><Stat label="Pending approvals" value={String(pendingApprovals.length).padStart(2, "0")} change={pendingApprovals.length ? "Needs attention" : "All clear"} warn={pendingApprovals.length > 0} /><Stat label="Archive policy" value="Soft" change="Publisher delete disabled" /></div>{error && <p className="control-error">{error}</p>}<section className="table-section"><div className="table-heading"><div><h3>Recent releases</h3><span>Immutable artifacts and auditable statuses</span></div><button className="filter-button">All statuses⌄</button></div><table><thead><tr><th>Package</th><th>Tier</th><th>Status</th><th>Published</th><th>Action</th></tr></thead><tbody>{releases.map((release) => <tr key={release.id}><td><div className="package-name"><div className="package-icon">{(titleNames[release.game_id] ?? release.game_id).slice(0, 2).toUpperCase()}</div><span><b>{titleNames[release.game_id] ?? release.game_id}</b><small>Ren'Py · translation {release.translation_version}</small></span></div></td><td><span className={`admin-tier ${release.tier}`}>{release.tier}</span></td><td><span className={`status ${release.status}`}><i />{release.status.replaceAll("_", " ")}</span></td><td className="date">{release.published_at ? new Date(release.published_at).toLocaleDateString() : "—"}</td><td>{release.status === "pending_review" ? <button className="approve-button" onClick={() => void directApprove(release)}><Check size={13} />Approve</button> : <span className="date">Audited</span>}</td></tr>)}</tbody></table></section><section className="approval-section"><div className="table-heading"><div><h3>Pending approval requests</h3><span>Publisher actions require an independent admin decision</span></div><FileCheck2 size={18} /></div>{pendingApprovals.length ? pendingApprovals.map((approval) => <div className="approval-row" key={approval.id}><span><b>{approval.kind.replaceAll("_", " ")}</b><small>{titleNames[approval.game_id] ?? approval.game_id} · requested by {approval.requested_by}</small></span><div><button className="approve-button" onClick={() => void decide(approval, "approve")}><Check size={13} />Approve</button><button className="reject-button" onClick={() => void decide(approval, "reject")}><X size={13} />Reject</button></div></div>) : <p className="empty-state">No pending requests. Every destructive action remains recoverable in the archive.</p>}</section></div></main></div>;
+}
+
+function LoginView({ email, password, error, onEmail, onPassword, onSubmit }: { email: string; password: string; error: string; onEmail: (value: string) => void; onPassword: (value: string) => void; onSubmit: (event: React.FormEvent) => void }) {
+  return <main className="admin-login"><form onSubmit={onSubmit}><div className="admin-brand"><span>◌</span><b>Luma<span>TL</span></b><small>control room</small></div><p className="eyebrow">Restricted workspace</p><h1>Sign in to approvals.</h1><label>Email<input type="email" required value={email} onChange={(event) => onEmail(event.target.value)} placeholder="admin@example.com" /></label><label>Password<input type="password" required value={password} onChange={(event) => onPassword(event.target.value)} /></label>{error && <p className="control-error">{error}</p>}<button className="create-button">Enter control room</button></form></main>;
+}
+
 function AdminNav({ icon, text, active }: { icon: React.ReactNode; text: string; active?: boolean }) { return <button className={active ? "admin-nav active" : "admin-nav"}>{icon}<span>{text}</span>{active && <i />}</button>; }
 function Stat({ label, value, change, warn }: { label: string; value: string; change: string; warn?: boolean }) { return <div className="stat"><span>{label}</span><b>{value}</b><small className={warn ? "warn" : ""}>{warn ? "● " : "↗ "}{change}</small></div>; }
