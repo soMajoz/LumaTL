@@ -34,7 +34,7 @@ The demo API exposes the current resolver through:
 GET /games/game-aurora/translation?version=3
 ```
 
-The response contains the selected release or a stable reason such as `no_compatible_release`. The resolver never substitutes a nearby version: a game detected as `2` does not receive a package targeting `2.1.2`, while a game detected as `3` receives the newest active published release targeting `3`. The endpoint is demo-only until authenticated entitlement checks and persistent release data are connected.
+The response contains the selected release or a stable reason such as `no_compatible_release`. The resolver never substitutes a nearby version: a game detected as `2` does not receive a package targeting `2.1.2`, while a game detected as `3` receives the newest active published release targeting `3`. Persistent release data is still pending.
 
 ## Authenticated translated launches
 
@@ -46,6 +46,14 @@ POST /auth/refresh
 GET  /me
 POST /launch-sessions
 POST /launch-sessions/:id/close
+GET  /catalog/taxonomy
+GET  /games/:id/sources
+POST /games/:id/sources
+POST /bug-reports
+GET  /notifications
+GET  /chat/spaces
 ```
 
 `POST /launch-sessions` requires a valid access token and the device returned by login. It verifies the account status, subscription tier, device binding, game version, and latest published compatible release before creating a short-lived launch session. An uncovered version returns `translation_unavailable`; it never falls back to a nearby translation. The current implementation uses an in-memory repository for development, while migrations `001_release_workflow.sql` and `002_auth_device_launch.sql` define the PostgreSQL persistence contract.
+
+Catalog taxonomy, approved sources, structured bug reports, title-routed notifications, and role-filtered chat spaces are server-owned. Publisher source proposals remain pending until an admin approves them. A report keeps the exact game version and optional release ID; it is routed to assigned translation staff without exposing private account or device data.

@@ -1,10 +1,24 @@
-import type { GameSummary, ReleaseSelection, SubscriptionTier, TranslationRelease } from "@lumatl/shared-types";
+import type { GameCategory, GameSummary, ReleaseSelection, SubscriptionTier, TranslationRelease } from "@lumatl/shared-types";
 import { canAccessPackage, selectLatestPublishedRelease } from "@lumatl/shared-types";
 
 export const demoGames: GameSummary[] = [
   { id: "game-aurora", title: "Aurora Letters", slug: "aurora-letters", engine: "renpy", genres: ["Drama", "Mystery"], cover_url: "", subscription_tier: "free", status: "published", translation_version: "1.2.0" },
   { id: "game-afterlight", title: "Afterlight Protocol", slug: "afterlight-protocol", engine: "renpy", genres: ["Sci-fi", "Romance"], cover_url: "", subscription_tier: "vip", status: "published", translation_version: "0.9.4" },
   { id: "game-velvet", title: "Velvet Season", slug: "velvet-season", engine: "renpy", genres: ["Drama", "Slice of life"], cover_url: "", subscription_tier: "premium", status: "published", translation_version: "2.0.1" },
+];
+
+export const demoCategories: GameCategory[] = [
+  { id: "category-narrative", slug: "narrative", name: "Narrative", sort_order: 10, active: true },
+  { id: "category-sci-fi", slug: "sci-fi", name: "Sci-fi", sort_order: 20, active: true },
+  { id: "category-drama", slug: "drama", name: "Drama", sort_order: 30, active: true },
+  { id: "category-romance", slug: "romance", name: "Romance", sort_order: 40, active: true },
+  { id: "category-mystery", slug: "mystery", name: "Mystery", sort_order: 50, active: true },
+  { id: "category-slice-of-life", slug: "slice-of-life", name: "Slice of life", sort_order: 60, active: true },
+];
+
+export const demoStaffAssignments = [
+  { user_id: "user-publisher", game_id: "game-aurora", roles: ["publisher"] as const },
+  { user_id: "translator-aurora", game_id: "game-aurora", roles: ["translator"] as const },
 ];
 
 export const demoTranslationReleases: TranslationRelease[] = [

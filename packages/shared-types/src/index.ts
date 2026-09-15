@@ -130,6 +130,7 @@ export type AuthenticatedUser = {
   subscription_tier: SubscriptionTier;
   subscription_status: SubscriptionStatus;
   roles: readonly SystemRole[];
+  assigned_game_ids: readonly string[];
 };
 
 export type DeviceRecord = {
@@ -153,6 +154,128 @@ export type LaunchSession = {
   created_at: string;
   expires_at: string;
 };
+
+export const gameSourceTypes = ["official_store", "developer", "publisher", "project", "other"] as const;
+export type GameSourceType = (typeof gameSourceTypes)[number];
+
+export const gameSourceStatuses = ["pending", "approved", "rejected", "archived"] as const;
+export type GameSourceStatus = (typeof gameSourceStatuses)[number];
+
+export type GameCategory = {
+  id: string;
+  slug: string;
+  name: string;
+  sort_order: number;
+  active: boolean;
+};
+
+export type GameSource = {
+  id: string;
+  game_id: string;
+  type: GameSourceType;
+  display_name: string;
+  url: string;
+  description?: string;
+  added_by: string;
+  status: GameSourceStatus;
+  verified_at?: string;
+  created_at: string;
+};
+
+export const bugReportStatuses = ["new", "triaged", "in_progress", "needs_info", "fixed", "released", "duplicate", "wont_fix"] as const;
+export type BugReportStatus = (typeof bugReportStatuses)[number];
+
+export type BugReport = {
+  id: string;
+  game_id: string;
+  game_version: string;
+  release_id?: string;
+  reporter_user_id: string;
+  status: BugReportStatus;
+  title: string;
+  description: string;
+  original_text?: string;
+  translated_text?: string;
+  translation_key?: string;
+  diagnostic_consent: boolean;
+  created_at: string;
+};
+
+export type BugReportAssignment = {
+  user_id: string;
+  game_id: string;
+  roles: readonly SystemRole[];
+};
+
+export type BugReportNotification = {
+  user_id: string;
+  kind: "bug_report";
+  game_id: string;
+  report_id: string;
+};
+
+export const chatSpaces = ["administration", "publishers", "users", "moderation"] as const;
+export type ChatSpace = (typeof chatSpaces)[number];
+
+export type ChatThread = {
+  id: string;
+  space: ChatSpace;
+  visibility: "public" | "private";
+  owner_user_id?: string;
+  game_id?: string;
+};
+
+export type ChatPermissions = {
+  can_read: boolean;
+  can_write: boolean;
+  can_moderate: boolean;
+};
+
+function isAdmin(actor: ReleaseWorkflowActor): boolean {
+  return actor.roles.includes("admin") || actor.roles.includes("super_admin");
+}
+
+function isTitleStaff(actor: ReleaseWorkflowActor): boolean {
+  return actor.roles.includes("publisher") || actor.roles.includes("translator") || actor.roles.includes("reviewer");
+}
+
+export function chatPermissions(actor: ReleaseWorkflowActor, space: ChatSpace, thread?: ChatThread): ChatPermissions {
+  if (isAdmin(actor)) return { can_read: true, can_write: true, can_moderate: true };
+  if (actor.roles.includes("moderator")) {
+    return space === "administration"
+      ? { can_read: false, can_write: false, can_moderate: false }
+      : { can_read: true, can_write: true, can_moderate: true };
+  }
+  if (isTitleStaff(actor)) {
+    if (space === "publishers") return { can_read: true, can_write: true, can_moderate: false };
+    if (space === "users" && thread?.visibility === "public") {
+      const canWrite = !thread.game_id || actor.assigned_game_ids.includes(thread.game_id);
+      return { can_read: true, can_write: canWrite, can_moderate: false };
+    }
+    return { can_read: false, can_write: false, can_moderate: false };
+  }
+  if (actor.roles.includes("customer") && space === "users") {
+    if (!thread || thread.visibility === "public") return { can_read: true, can_write: true, can_moderate: false };
+    const isOwner = thread.owner_user_id === actor.user_id;
+    return { can_read: isOwner, can_write: isOwner, can_moderate: false };
+  }
+  return { can_read: false, can_write: false, can_moderate: false };
+}
+
+export function visibleChatSpaces(actor: ReleaseWorkflowActor): ChatSpace[] {
+  return chatSpaces.filter((space) => chatPermissions(actor, space).can_read);
+}
+
+export function routeBugReportNotifications(
+  report: BugReport,
+  assignments: readonly BugReportAssignment[],
+): BugReportNotification[] {
+  return assignments
+    .filter((assignment) => assignment.game_id === report.game_id)
+    .filter((assignment) => assignment.user_id !== report.reporter_user_id)
+    .filter((assignment) => assignment.roles.some((role) => ["translator", "publisher", "reviewer"].includes(role)))
+    .map((assignment) => ({ user_id: assignment.user_id, kind: "bug_report" as const, game_id: report.game_id, report_id: report.id }));
+}
 
 function hasRole(actor: ReleaseWorkflowActor, role: SystemRole): boolean {
   return actor.roles.includes(role);

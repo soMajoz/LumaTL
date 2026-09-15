@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import cors from "@fastify/cors";
-import { catalogForTier, resolveGameRelease, demoGames } from "./domain.js";
+import { catalogForTier, demoCategories, demoGames, demoStaffAssignments, resolveGameRelease } from "./domain.js";
 import {
   authenticateAccessToken,
   closeLaunchSession,
@@ -9,10 +9,19 @@ import {
   login,
   refreshAccessToken,
 } from "./auth.js";
+import { addBugReport, addNotifications, addSource, createSupportStore, setSourceStatus, validateSourceUrl } from "./support.js";
+import {
+  chatPermissions,
+  gameSourceStatuses,
+  gameSourceTypes,
+  routeBugReportNotifications,
+  visibleChatSpaces,
+} from "@lumatl/shared-types";
 
 const app = Fastify({ logger: true });
 await app.register(cors, { origin: true });
 const authStore = createAuthStore();
+const supportStore = createSupportStore();
 const authSecret = process.env.LUMATL_AUTH_SECRET ?? "lumatl-development-secret-change-me";
 
 function bearerToken(request: { headers: Record<string, string | string[] | undefined> }): string | null {
@@ -52,6 +61,13 @@ app.get("/me", async (request, reply) => {
   return { ...auth.user, device: auth.device };
 });
 app.get("/catalog", async () => ({ games: catalogForTier("vip") }));
+app.get("/catalog/taxonomy", async () => ({
+  categories: demoCategories.filter((category) => category.active).sort((left, right) => left.sort_order - right.sort_order),
+  filters: {
+    tiers: ["free", "vip", "premium"],
+    genres: [...new Set(demoGames.flatMap((game) => game.genres))].sort(),
+  },
+}));
 app.get("/games/:id/translation", async (request, reply) => {
   const { id } = request.params as { id: string };
   const { version, fingerprint } = request.query as { version?: string; fingerprint?: string };
@@ -62,6 +78,96 @@ app.get("/games/:id/translation", async (request, reply) => {
     game_id: id,
     game_version: version,
     selection: resolveGameRelease(id, version, fingerprint, "vip"),
+  };
+});
+app.get("/games/:id/sources", async (request, reply) => {
+  const gameId = (request.params as { id: string }).id;
+  if (!demoGames.some((game) => game.id === gameId)) return reply.code(404).send({ error: "game not found" });
+  return { game_id: gameId, sources: [...supportStore.sources.values()].filter((source) => source.game_id === gameId && source.status === "approved") };
+});
+app.post("/games/:id/sources", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  const gameId = (request.params as { id: string }).id;
+  if (!demoGames.some((game) => game.id === gameId)) return reply.code(404).send({ error: "game not found" });
+  const isAdmin = auth.user.roles.includes("admin") || auth.user.roles.includes("super_admin");
+  const isPublisher = auth.user.roles.includes("publisher");
+  if (!isAdmin && (!isPublisher || !auth.user.assigned_game_ids.includes(gameId))) {
+    return reply.code(403).send({ error: "title_scope_denied" });
+  }
+  const body = (request.body ?? {}) as Partial<{ type: string; display_name: string; url: string; description: string }>;
+  if (!body.type || !gameSourceTypes.includes(body.type as (typeof gameSourceTypes)[number]) || !body.display_name || !body.url) {
+    return reply.code(400).send({ error: "type, display_name and url are required" });
+  }
+  if (!validateSourceUrl(body.url)) return reply.code(400).send({ error: "source_url_must_be_https" });
+  const source = addSource(supportStore, {
+    game_id: gameId,
+    type: body.type as (typeof gameSourceTypes)[number],
+    display_name: body.display_name,
+    url: body.url,
+    description: body.description,
+    added_by: auth.user.id,
+    status: isAdmin ? "approved" : "pending",
+  });
+  return reply.code(201).send({ source });
+});
+app.patch("/sources/:id/status", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  if (!auth.user.roles.includes("admin") && !auth.user.roles.includes("super_admin")) return reply.code(403).send({ error: "approval_role_required" });
+  const status = (request.body as { status?: string } | undefined)?.status;
+  if (!status || !gameSourceStatuses.includes(status as (typeof gameSourceStatuses)[number])) return reply.code(400).send({ error: "invalid_source_status" });
+  const source = setSourceStatus(supportStore, (request.params as { id: string }).id, status as (typeof gameSourceStatuses)[number]);
+  if (!source) return reply.code(404).send({ error: "source_not_found" });
+  return { source };
+});
+app.post("/bug-reports", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  const body = (request.body ?? {}) as Partial<{
+    game_id: string;
+    game_version: string;
+    release_id: string;
+    title: string;
+    description: string;
+    original_text: string;
+    translated_text: string;
+    translation_key: string;
+    diagnostic_consent: boolean;
+  }>;
+  if (!body.game_id || !body.game_version || !body.title || !body.description) {
+    return reply.code(400).send({ error: "game_id, game_version, title and description are required" });
+  }
+  if (!demoGames.some((game) => game.id === body.game_id)) return reply.code(404).send({ error: "game not found" });
+  const selection = resolveGameRelease(body.game_id, body.game_version, undefined, auth.user.subscription_tier);
+  if (body.release_id && (!selection || selection.release?.id !== body.release_id)) return reply.code(400).send({ error: "release_version_mismatch" });
+  const report = addBugReport(supportStore, {
+    game_id: body.game_id,
+    game_version: body.game_version,
+    release_id: body.release_id,
+    reporter_user_id: auth.user.id,
+    title: body.title.trim(),
+    description: body.description.trim(),
+    original_text: body.original_text?.trim(),
+    translated_text: body.translated_text?.trim(),
+    translation_key: body.translation_key?.trim(),
+    diagnostic_consent: body.diagnostic_consent === true,
+  });
+  const notifications = routeBugReportNotifications(report, demoStaffAssignments);
+  addNotifications(supportStore, notifications);
+  return reply.code(201).send({ report, notifications_created: notifications.length });
+});
+app.get("/notifications", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  return { notifications: supportStore.notifications.get(auth.user.id) ?? [] };
+});
+app.get("/chat/spaces", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  const actor = { user_id: auth.user.id, roles: auth.user.roles, assigned_game_ids: auth.user.assigned_game_ids };
+  return {
+    spaces: visibleChatSpaces(actor).map((space) => ({ space, permissions: chatPermissions(actor, space) })),
   };
 });
 app.get("/games/:id", async (request) => ({ game: catalogForTier("vip").find((game) => game.id === (request.params as { id: string }).id) ?? null }));

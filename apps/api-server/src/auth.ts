@@ -117,9 +117,28 @@ export function createAuthStore(): AuthStore {
     subscription_tier: "vip",
     subscription_status: "active",
     roles: ["customer"],
+    assigned_game_ids: [],
+  };
+  const admin: UserRecord = {
+    id: "user-admin",
+    email: "admin@lumatl.local",
+    password_hash: hashPassword("admin-password"),
+    subscription_tier: "premium",
+    subscription_status: "active",
+    roles: ["admin"],
+    assigned_game_ids: [],
+  };
+  const publisher: UserRecord = {
+    id: "user-publisher",
+    email: "publisher@lumatl.local",
+    password_hash: hashPassword("publisher-password"),
+    subscription_tier: "vip",
+    subscription_status: "active",
+    roles: ["publisher"],
+    assigned_game_ids: ["game-aurora"],
   };
   return {
-    users: new Map([[user.id, user]]),
+    users: new Map([[user.id, user], [admin.id, admin], [publisher.id, publisher]]),
     devices: new Map(),
     refreshTokens: new Map(),
     launchSessions: new Map(),
