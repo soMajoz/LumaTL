@@ -144,6 +144,8 @@ pnpm --filter @lumatl/desktop-loader tauri:build
 10. Add rollback journal, chat/bug-report workflows and crash-safe provider lifecycle.
 11. Run visual QA at desktop 1366x768/1920x1080 and mobile widths.
 
+Ren'Py discovery foundation is now implemented in `packages/renpy-adapter`: bounded one-level candidate discovery, version marker detection, stable folder fingerprinting, and explicit manual-path verification. The Tauri shell/UI still needs to expose the native discovery and confirmation flow.
+
 ## Prompt for the next chat
 
 ```text

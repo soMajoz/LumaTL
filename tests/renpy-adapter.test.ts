@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { inspectRenpyGame, planRenpyMemoryProviderLaunch } from "@lumatl/renpy-adapter";
+import {
+  discoverRenpyCandidates,
+  inspectRenpyGame,
+  planRenpyMemoryProviderLaunch,
+  verifyRenpyInstallation,
+} from "@lumatl/renpy-adapter";
 
 describe("Ren'Py adapter", () => {
   it("detects a game folder", () => {
@@ -10,6 +15,30 @@ describe("Ren'Py adapter", () => {
     mkdirSync(join(root, "game"));
     writeFileSync(join(root, "game", "script.rpyc"), "fixture");
     expect(inspectRenpyGame(root).valid).toBe(true);
+  });
+
+  it("does not scan beyond the supplied discovery roots and detects the game version", () => {
+    const root = mkdtempSync(join(tmpdir(), "lumatl-discovery-"));
+    const gameRoot = join(root, "Aurora Letters");
+    mkdirSync(join(gameRoot, "game"), { recursive: true });
+    writeFileSync(join(gameRoot, "game", "version.txt"), "Version 3\n");
+    writeFileSync(join(gameRoot, "game", "script.rpy"), "label start:", "utf8");
+
+    const candidates = discoverRenpyCandidates([{ path: root, source: "platform_manifest", label: "Steam" }]);
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]).toMatchObject({ path: gameRoot, source: "platform_manifest", detected_version: "3" });
+    expect(discoverRenpyCandidates([{ path: join(root, "outside"), source: "default_location", label: "Default" }])).toEqual([]);
+  });
+
+  it("requires explicit verification before accepting a manually selected folder", () => {
+    const root = mkdtempSync(join(tmpdir(), "lumatl-verify-"));
+    mkdirSync(join(root, "game"));
+    writeFileSync(join(root, "game", "script.rpyc"), "fixture");
+    writeFileSync(join(root, "version.txt"), "2.1.2");
+
+    expect(verifyRenpyInstallation({ path: root, expected_version: "3" }).accepted).toBe(false);
+    expect(verifyRenpyInstallation({ path: root, expected_version: "2.1.2" })).toMatchObject({ accepted: true, detected_version: "2.1.2" });
+    expect(inspectRenpyGame(join(root, "missing"))).toMatchObject({ valid: false });
   });
   it("does not use translation file operations for runtime injection", () => {
     const plan = planRenpyMemoryProviderLaunch({ gameRoot: "C:/game", executablePath: "C:/game/game.exe", bootstrapRoot: "C:/lumatl", pipeName: "lumatl-test", language: "ru" });

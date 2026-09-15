@@ -1,30 +1,157 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { normalizeGameVersion } from "@lumatl/shared-types";
 
 export type RenpyInspection = {
   valid: boolean;
   reasons: string[];
   gameDirectory: string;
   executables: string[];
+  detected_version: string | null;
+  fingerprint: string | null;
 };
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function readDetectedVersion(gameRoot: string): string | null {
+  const files = [join(gameRoot, "version.txt"), join(gameRoot, "game", "version.txt")];
+  for (const file of files) {
+    try {
+      const content = readFileSync(file, "utf8").trim();
+      const match = content.match(/(?:version\s*)?v?(\d+(?:\.\d+){0,3})/i);
+      if (match?.[1]) return normalizeGameVersion(match[1]);
+    } catch {
+      // A missing version marker is acceptable; the API can still use a fingerprint.
+    }
+  }
+  return null;
+}
+
+function calculateFingerprint(gameRoot: string, gameDirectory: string, executables: string[]): string | null {
+  try {
+    const entries = [
+      ...readdirSync(gameDirectory, { withFileTypes: true }).map((entry) => {
+        const path = join(gameDirectory, entry.name);
+        return `${join("game", entry.name)}:${entry.isFile() ? statSync(path).size : "dir"}`;
+      }),
+      ...executables.map((path) => `${path.slice(gameRoot.length + 1)}:${statSync(path).size}`),
+    ].sort();
+    return createHash("sha256").update(entries.join("\n")).digest("hex");
+  } catch {
+    return null;
+  }
+}
 
 export function inspectRenpyGame(gameRoot: string): RenpyInspection {
   const reasons: string[] = [];
   const gameDirectory = join(gameRoot, "game");
   const executables: string[] = [];
-  if (!existsSync(gameRoot) || !statSync(gameRoot).isDirectory()) reasons.push("game folder does not exist");
+  if (!isDirectory(gameRoot)) reasons.push("game folder does not exist");
   if (!existsSync(gameDirectory)) reasons.push("missing game directory");
-  if (existsSync(gameDirectory)) {
+  if (isDirectory(gameDirectory)) {
     for (const entry of readdirSync(gameDirectory)) {
       if (/\.(rpa|rpyc?|py)$/i.test(entry)) reasons.push(`found ${entry}`);
     }
   }
-  for (const entry of readdirSync(gameRoot, { withFileTypes: true })) {
-    if (entry.isFile() && /\.(exe|sh)$/i.test(entry.name)) executables.push(join(gameRoot, entry.name));
+  if (isDirectory(gameRoot)) {
+    for (const entry of readdirSync(gameRoot, { withFileTypes: true })) {
+      if (entry.isFile() && /\.(exe|sh)$/i.test(entry.name)) executables.push(join(gameRoot, entry.name));
+    }
   }
   const hasRenpySignal = reasons.some((reason) => /^found /.test(reason)) || executables.length > 0;
   if (!hasRenpySignal) reasons.push("no Ren'Py archive, script or executable detected");
-  return { valid: reasons.length > 0 && hasRenpySignal && !reasons.includes("missing game directory"), reasons, gameDirectory, executables };
+  const valid = isDirectory(gameRoot) && isDirectory(gameDirectory) && hasRenpySignal;
+  const detected_version = valid ? readDetectedVersion(gameRoot) : null;
+  return {
+    valid,
+    reasons,
+    gameDirectory,
+    executables,
+    detected_version,
+    fingerprint: valid ? calculateFingerprint(gameRoot, gameDirectory, executables) : null,
+  };
+}
+
+export type DiscoveryRoot = {
+  path: string;
+  source: "known_installation" | "platform_manifest" | "default_location" | "manual";
+  label: string;
+};
+
+export type RenpyDiscoveryCandidate = {
+  path: string;
+  source: DiscoveryRoot["source"];
+  label: string;
+  confidence: "high" | "medium";
+  detected_version: string | null;
+  fingerprint: string | null;
+  inspection: RenpyInspection;
+};
+
+function inspectCandidate(path: string, root: DiscoveryRoot): RenpyDiscoveryCandidate | null {
+  const inspection = inspectRenpyGame(path);
+  if (!inspection.valid) return null;
+  return {
+    path: resolve(path),
+    source: root.source,
+    label: root.label,
+    confidence: root.source === "default_location" ? "medium" : "high",
+    detected_version: inspection.detected_version,
+    fingerprint: inspection.fingerprint,
+    inspection,
+  };
+}
+
+export function discoverRenpyCandidates(roots: readonly DiscoveryRoot[]): RenpyDiscoveryCandidate[] {
+  const found = new Map<string, RenpyDiscoveryCandidate>();
+  for (const root of roots) {
+    if (!isDirectory(root.path)) continue;
+    const direct = inspectCandidate(root.path, root);
+    if (direct) {
+      found.set(direct.path.toLowerCase(), direct);
+      continue;
+    }
+    for (const entry of readdirSync(root.path, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const candidate = inspectCandidate(join(root.path, entry.name), root);
+      if (candidate) found.set(candidate.path.toLowerCase(), candidate);
+    }
+  }
+  return [...found.values()];
+}
+
+export type VerifiedRenpyInstallation = {
+  accepted: boolean;
+  detected_version: string | null;
+  fingerprint: string | null;
+  reasons: string[];
+  inspection: RenpyInspection;
+};
+
+export function verifyRenpyInstallation(input: {
+  path: string;
+  expected_version?: string;
+  expected_fingerprint?: string;
+}): VerifiedRenpyInstallation {
+  const inspection = inspectRenpyGame(input.path);
+  const reasons = [...inspection.reasons];
+  let accepted = inspection.valid;
+  if (accepted && input.expected_version && normalizeGameVersion(input.expected_version) !== inspection.detected_version) {
+    accepted = false;
+    reasons.push("game version does not match the selected title version");
+  }
+  if (accepted && input.expected_fingerprint && input.expected_fingerprint !== inspection.fingerprint) {
+    accepted = false;
+    reasons.push("game fingerprint does not match the selected title");
+  }
+  return { accepted, detected_version: inspection.detected_version, fingerprint: inspection.fingerprint, reasons, inspection };
 }
 
 export type MemoryProviderLaunchPlan = {
