@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import cors from "@fastify/cors";
-import { catalogForTier, demoCategories, demoGames, demoStaffAssignments, resolveGameRelease } from "./domain.js";
+import { catalogForTier, demoCategories, demoGames, demoStaffAssignments, resolveGameRelease, resolveGameReleaseFromReleases } from "./domain.js";
 import {
   authenticateAccessToken,
   closeLaunchSession,
@@ -17,12 +17,18 @@ import {
   routeBugReportNotifications,
   visibleChatSpaces,
 } from "@lumatl/shared-types";
+import { createPostgresPool } from "./db/client.js";
+import { apiMigrations } from "./db/migrations.js";
+import { applyMigrations } from "./db/runner.js";
+import { loadPublishedReleases } from "./db/release-repository.js";
 
 const app = Fastify({ logger: true });
 await app.register(cors, { origin: true });
 const authStore = createAuthStore();
 const supportStore = createSupportStore();
 const authSecret = process.env.LUMATL_AUTH_SECRET ?? "lumatl-development-secret-change-me";
+const persistencePool = process.env.DATABASE_URL && process.env.NODE_ENV !== "test" ? createPostgresPool() : null;
+if (persistencePool) await applyMigrations(persistencePool, apiMigrations);
 
 function bearerToken(request: { headers: Record<string, string | string[] | undefined> }): string | null {
   const header = request.headers.authorization;
@@ -33,6 +39,14 @@ function bearerToken(request: { headers: Record<string, string | string[] | unde
 function authenticatedRequest(request: { headers: Record<string, string | string[] | undefined> }) {
   const token = bearerToken(request);
   return token ? authenticateAccessToken(authStore, token, authSecret) : null;
+}
+
+async function resolveReleaseForRequest(gameId: string, gameVersion: string, fingerprint: string | undefined, tier: Parameters<typeof resolveGameRelease>[3]) {
+  if (persistencePool) {
+    const releases = await loadPublishedReleases(persistencePool, gameId);
+    return resolveGameReleaseFromReleases(gameId, gameVersion, fingerprint, tier, releases);
+  }
+  return resolveGameRelease(gameId, gameVersion, fingerprint, tier);
 }
 
 app.get("/health", async () => ({ ok: true, service: "lumatl-api" }));
@@ -77,7 +91,7 @@ app.get("/games/:id/translation", async (request, reply) => {
   return {
     game_id: id,
     game_version: version,
-    selection: resolveGameRelease(id, version, fingerprint, "vip"),
+    selection: await resolveReleaseForRequest(id, version, fingerprint, "vip"),
   };
 });
 app.get("/games/:id/sources", async (request, reply) => {
@@ -139,7 +153,7 @@ app.post("/bug-reports", async (request, reply) => {
     return reply.code(400).send({ error: "game_id, game_version, title and description are required" });
   }
   if (!demoGames.some((game) => game.id === body.game_id)) return reply.code(404).send({ error: "game not found" });
-  const selection = resolveGameRelease(body.game_id, body.game_version, undefined, auth.user.subscription_tier);
+  const selection = await resolveReleaseForRequest(body.game_id, body.game_version, undefined, auth.user.subscription_tier);
   if (body.release_id && (!selection || selection.release?.id !== body.release_id)) return reply.code(400).send({ error: "release_version_mismatch" });
   const report = addBugReport(supportStore, {
     game_id: body.game_id,
@@ -183,7 +197,7 @@ app.post("/launch-sessions", async (request, reply) => {
   if (body.device_id !== auth.device.id) return reply.code(403).send({ error: "device_binding_denied" });
   if (!demoGames.some((game) => game.id === body.game_id)) return reply.code(404).send({ error: "game not found" });
 
-  const selection = resolveGameRelease(body.game_id, body.game_version, body.fingerprint, auth.user.subscription_tier);
+  const selection = await resolveReleaseForRequest(body.game_id, body.game_version, body.fingerprint, auth.user.subscription_tier);
   if (!selection) return reply.code(404).send({ error: "game not found" });
   if (!selection.release) return reply.code(409).send({ error: "translation_unavailable", reason: selection.reason });
 
@@ -208,6 +222,12 @@ app.post("/launch-sessions/:id/close", async (request, reply) => {
   if (!closed) return reply.code(404).send({ error: "launch_session_not_found" });
   return { ok: true };
 });
+
+if (persistencePool) {
+  app.addHook("onClose", async () => {
+    await persistencePool.end();
+  });
+}
 
 if (process.env.NODE_ENV !== "test") {
   await app.listen({ port: Number(process.env.PORT ?? 4317), host: "127.0.0.1" });

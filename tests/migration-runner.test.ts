@@ -1,0 +1,50 @@
+import { describe, expect, it } from "vitest";
+import { apiMigrations } from "../apps/api-server/src/db/migrations";
+import { applyMigrations, type MigrationClient } from "../apps/api-server/src/db/runner";
+
+function fakeClient(failOn?: string): { client: MigrationClient; queries: string[]; applied: Map<string, string> } {
+  const queries: string[] = [];
+  const applied = new Map<string, string>();
+  return {
+    queries,
+    applied,
+    client: {
+      async query(text, values = []) {
+        queries.push(text);
+        if (failOn && text.includes(failOn)) throw new Error("database failure");
+        if (text.startsWith("SELECT id, checksum")) {
+          return { rows: [...applied.entries()].map(([id, checksum]) => ({ id, checksum })) };
+        }
+        if (text.startsWith("INSERT INTO schema_migrations")) {
+          applied.set(String(values[0]), String(values[1]));
+        }
+        return { rows: [] };
+      },
+    },
+  };
+}
+
+describe("PostgreSQL migration runner", () => {
+  it("applies ordered migrations once and records checksums", async () => {
+    const fake = fakeClient();
+    await applyMigrations(fake.client, apiMigrations.slice(0, 1), () => "CREATE TABLE demo (id TEXT);");
+    await applyMigrations(fake.client, apiMigrations.slice(0, 1), () => "CREATE TABLE demo (id TEXT);");
+
+    expect(fake.applied.size).toBe(1);
+    expect(fake.queries.filter((query) => query === "CREATE TABLE demo (id TEXT);")).toHaveLength(1);
+    expect(fake.queries).toContain("BEGIN");
+    expect(fake.queries).toContain("COMMIT");
+  });
+
+  it("fails closed when an applied migration changes", async () => {
+    const fake = fakeClient();
+    await applyMigrations(fake.client, apiMigrations.slice(0, 1), () => "CREATE TABLE demo (id TEXT);");
+    await expect(applyMigrations(fake.client, apiMigrations.slice(0, 1), () => "CREATE TABLE changed (id TEXT);")).rejects.toThrow("checksum mismatch");
+  });
+
+  it("rolls back a failed migration transaction", async () => {
+    const fake = fakeClient("CREATE TABLE demo");
+    await expect(applyMigrations(fake.client, apiMigrations.slice(0, 1), () => "CREATE TABLE demo (id TEXT);")).rejects.toThrow("database failure");
+    expect(fake.queries).toContain("ROLLBACK");
+  });
+});

@@ -95,6 +95,25 @@ export function resolveGameRelease(
   });
 }
 
+export function resolveGameReleaseFromReleases(
+  gameId: string,
+  gameVersion: string,
+  gameFingerprint: string | undefined,
+  userTier: SubscriptionTier,
+  releases: readonly TranslationRelease[],
+): ReleaseSelection | null {
+  const game = demoGames.find((candidate) => candidate.id === gameId);
+  if (!game) return null;
+  return selectLatestPublishedRelease({
+    game_id: gameId,
+    engine: game.engine,
+    game_version: gameVersion,
+    game_fingerprint: gameFingerprint,
+    user_tier: userTier,
+    releases,
+  });
+}
+
 export function catalogForTier(tier: SubscriptionTier): GameSummary[] {
   return demoGames.map((game) => ({ ...game, installed: false, update_available: false, subscription_tier: game.subscription_tier, ...(canAccessPackage(tier, game.subscription_tier) ? {} : {}) }));
 }

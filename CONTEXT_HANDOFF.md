@@ -88,7 +88,7 @@ GET  /chat/spaces
 
 The shared domain layer contains a deterministic release resolver and the demo API exposes `GET /games/:id/translation?version=...`. It selects the newest active published release for the exact detected game version, ignores draft/archived/withdrawn releases and releases above the user's tier, and never substitutes a nearby version. `POST /auth/login` now uses scrypt password verification, issues a signed short-lived access token and refresh token, and binds the session to a device fingerprint. `POST /launch-sessions` performs the online entitlement/device/version check on every translated launch and creates a short-lived launch session. The current store is in-memory for development; PostgreSQL migrations `001_release_workflow.sql`, `002_auth_device_launch.sql`, and `003_catalog_support_chat.sql` define persistent users, roles, releases, approvals, devices, subscriptions, refresh tokens, launch sessions, sources, bug reports, notifications, and chat records.
 
-The API uses demo data/tokens. Real PostgreSQL, JWT/refresh storage, S3 signed URLs, billing and admin authentication are not connected yet.
+The API uses demo auth/support data when no database is configured. It now has a PostgreSQL pool factory, checksum-protected transactional migration runner, and normalized published-release repository. With `DATABASE_URL`, migrations run before the server starts and release resolution reads published compatibility rows from PostgreSQL; without it, tests use deterministic demo fixtures. Persistent auth/support repositories, S3 signed URLs, billing, and KMS-backed key delivery are still pending.
 
 The package builder has RSA-SHA256 manifest signing, SHA-256 file hashing, AES-256-GCM payload encryption/decryption helpers and manifest writing. The Ren'Py bootstrap now speaks the versioned authenticated newline JSON protocol over a Windows Named Pipe, and the Tauri shell can start a short-lived provider server. Full encrypted archive delivery, server-side envelope/KMS key management and S3 upload are not implemented yet.
 
@@ -132,8 +132,8 @@ pnpm --filter @lumatl/desktop-loader tauri:build
 
 ## Next priorities
 
-1. Add a PostgreSQL driver, migration runner and repositories behind the current auth/release/support contracts.
-2. Replace the development auth secret and in-memory refresh/session store with persistent key rotation, token revocation and device limits.
+1. Replace the in-memory auth/support stores with PostgreSQL repositories behind the current contracts, including token revocation, device limits, outbox delivery, and audit writes.
+2. Add persistent game/version/install repositories and replace remaining demo catalog data when deployment credentials are available.
 3. Add platform-aware game discovery and verified installation registration in the launcher.
 4. Load encrypted package artifacts into the provider and replace the current echo translation handler with release-specific in-memory lookup data.
 5. Add server-side envelope/KMS key delivery and S3-compatible signed artifact URLs without writing decrypted files into the game folder.

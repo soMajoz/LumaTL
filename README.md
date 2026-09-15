@@ -58,6 +58,8 @@ GET  /chat/spaces
 
 Catalog taxonomy, approved sources, structured bug reports, title-routed notifications, and role-filtered chat spaces are server-owned. Publisher source proposals remain pending until an admin approves them. A report keeps the exact game version and optional release ID; it is routed to assigned translation staff without exposing private account or device data.
 
+When `DATABASE_URL` is configured, the API creates a PostgreSQL pool and applies ordered migrations before listening. The runner records a SHA-256 checksum per migration, runs each new migration in a transaction, and fails closed if an applied file is changed. Copy `apps/api-server/.env.example` for local configuration; the no-database mode remains available for tests and UI preview.
+
 Ren'Py discovery is intentionally bounded: the adapter accepts only known platform/default roots, checks the root itself or its immediate child folders, and returns a candidate for user confirmation. Manual paths pass through the same engine/version/fingerprint verification before they can be registered or launched.
 
 Translation protection now has three concrete layers in the foundation: package payloads are AES-256-GCM encrypted, manifests are RSA-SHA256 signed, and every launch receives a short-lived provider token that is passed through a randomized local Windows Named Pipe. The token hash is the only provider credential intended for persistence; no translation files are written into the game directory.
