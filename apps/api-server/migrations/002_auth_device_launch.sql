@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS launch_sessions (
   game_id TEXT NOT NULL REFERENCES games(id) ON DELETE RESTRICT,
   release_id TEXT NOT NULL REFERENCES translation_releases(id) ON DELETE RESTRICT,
   game_version TEXT NOT NULL,
+  provider_token_hash TEXT NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('active', 'closed', 'expired')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   expires_at TIMESTAMPTZ NOT NULL,

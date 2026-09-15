@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { BookOpen, ChevronDown, Download, Gamepad2, Grid2X2, Library, LogOut, Menu, Search, Settings, ShieldCheck, Sparkles, UserRound, X } from "lucide-react";
-import { createLaunchSession, discoverGameCandidates, getDeviceFingerprint, loadCatalog, loadChatSpaces, loadSources, loadTaxonomy, submitBugReport, verifyGameFolder, type NativeCandidate } from "./api";
+import { createLaunchSession, discoverGameCandidates, loadCatalog, loadChatSpaces, loadSources, loadTaxonomy, startProvider, submitBugReport, verifyGameFolder, type NativeCandidate } from "./api";
 import type { GameSource } from "@lumatl/shared-types";
 
 type Tier = "Free" | "VIP" | "Premium";
@@ -126,7 +126,8 @@ function GameModal({ game, onClose }: { game: Game; onClose: () => void }) {
     }
     try {
       const result = await createLaunchSession({ gameId: game.id, gameVersion: verified.version, fingerprint: verified.fingerprint });
-      setStatus(`Online check passed · release ${result.release.id} selected automatically.`);
+      const provider = await startProvider(result.provider_session_token);
+      setStatus(`Online check passed · release ${result.release.id} selected automatically · provider ${provider.pipe_name}`);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Online launch check failed.");
     }

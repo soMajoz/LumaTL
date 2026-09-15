@@ -1,4 +1,6 @@
+import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { decryptPayload, encryptPayload } from "../tools/package-builder/src/index";
 import { validateManifest } from "@lumatl/shared-types";
 
 const base = {
@@ -9,5 +11,21 @@ describe("manifest validation", () => {
   it("accepts a signed Ren'Py manifest", () => expect(validateManifest(base)).toEqual([]));
   it("rejects unsafe paths and missing signature", () => {
     expect(validateManifest({ ...base, signature: "", files: [{ ...base.files[0], path: "../escape" }] })).toEqual(expect.arrayContaining(["signature is required", "invalid file path: ../escape"]));
+  });
+
+  it("encrypts payloads with AES-256-GCM without putting the key in the artifact", () => {
+    const key = randomBytes(32);
+    const plaintext = Buffer.from("private translation content", "utf8");
+    const encrypted = encryptPayload(plaintext, key);
+
+    expect(encrypted.ciphertext.equals(plaintext)).toBe(false);
+    expect(encrypted.payload.algorithm).toBe("aes-256-gcm");
+    expect(encrypted.payload.ciphertext_sha256).not.toBe("");
+    expect(encrypted.payload).not.toHaveProperty("key");
+    expect(decryptPayload(encrypted.ciphertext, encrypted.payload, key).toString("utf8")).toBe("private translation content");
+  });
+
+  it("rejects invalid encryption key lengths", () => {
+    expect(() => encryptPayload(Buffer.from("content"), randomBytes(16))).toThrow("32-byte");
   });
 });

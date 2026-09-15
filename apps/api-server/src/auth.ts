@@ -1,4 +1,5 @@
 import {
+  createHash,
   createHmac,
   randomBytes,
   randomUUID,
@@ -23,6 +24,7 @@ export type AuthStore = {
   devices: Map<string, DeviceRecord>;
   refreshTokens: Map<string, { user_id: string; device_id: string; expires_at: number }>;
   launchSessions: Map<string, LaunchSession>;
+  providerTokenHashes: Map<string, string>;
 };
 
 export type AccessTokenClaims = {
@@ -142,6 +144,7 @@ export function createAuthStore(): AuthStore {
     devices: new Map(),
     refreshTokens: new Map(),
     launchSessions: new Map(),
+    providerTokenHashes: new Map(),
   };
 }
 
@@ -229,7 +232,8 @@ export function createLaunchSession(
   store: AuthStore,
   input: { user_id: string; device_id: string; game_id: string; game_version: string; release_id: string },
   now = Date.now(),
-): LaunchSession {
+): { session: LaunchSession; provider_session_token: string } {
+  const providerSessionToken = `provider_${toBase64Url(randomBytes(32))}`;
   const session: LaunchSession = {
     id: `launch-${randomUUID()}`,
     user_id: input.user_id,
@@ -242,13 +246,15 @@ export function createLaunchSession(
     expires_at: new Date(now + launchSessionLifetimeMs).toISOString(),
   };
   store.launchSessions.set(session.id, session);
-  return session;
+  store.providerTokenHashes.set(session.id, createHash("sha256").update(providerSessionToken).digest("hex"));
+  return { session, provider_session_token: providerSessionToken };
 }
 
 export function closeLaunchSession(store: AuthStore, sessionId: string, userId: string, now = Date.now()): boolean {
   const session = store.launchSessions.get(sessionId);
   if (!session || session.user_id !== userId || session.status !== "active") return false;
   store.launchSessions.set(sessionId, { ...session, status: "closed", expires_at: new Date(now).toISOString() });
+  store.providerTokenHashes.delete(sessionId);
   return true;
 }
 

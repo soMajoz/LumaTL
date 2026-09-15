@@ -44,6 +44,7 @@ describe("release workflow migration", () => {
     expect(authSql).toContain("CREATE TABLE IF NOT EXISTS refresh_tokens");
     expect(authSql).toContain("CREATE TABLE IF NOT EXISTS launch_sessions");
     expect(authSql).toContain("release_id TEXT NOT NULL REFERENCES translation_releases(id) ON DELETE RESTRICT");
+    expect(authSql).toContain("provider_token_hash TEXT NOT NULL");
     expect(authSql).toContain("fingerprint TEXT NOT NULL");
     expect(authSql).toContain("expires_at TIMESTAMPTZ NOT NULL");
   });

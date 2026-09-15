@@ -37,8 +37,10 @@ describe("authenticated launch sessions", () => {
     expect(launch.statusCode).toBe(201);
     expect(launch.json()).toMatchObject({
       session: { game_id: "game-aurora", release_id: "aurora-v3-latest", status: "active" },
+      provider_session_token: expect.stringMatching(/^provider_/),
       online_check: { required: true, verified: true },
     });
+    expect(launch.json().session.provider_session_token).toBeUndefined();
   });
 
   it("does not create a session for an uncovered game version", async () => {

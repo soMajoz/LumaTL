@@ -155,6 +155,11 @@ export type LaunchSession = {
   expires_at: string;
 };
 
+export type ProviderLaunchGrant = {
+  session: LaunchSession;
+  provider_session_token: string;
+};
+
 export const gameSourceTypes = ["official_store", "developer", "publisher", "project", "other"] as const;
 export type GameSourceType = (typeof gameSourceTypes)[number];
 
@@ -456,4 +461,37 @@ export function validateManifest(manifest: TranslationPackageManifest): string[]
   }
   if (!manifest.payload?.ciphertext_sha256) errors.push("encrypted payload hash is required");
   return errors;
+}
+
+export const providerProtocolVersion = 1 as const;
+
+export type ProviderRequest =
+  | { protocol: typeof providerProtocolVersion; type: "hello"; session_token: string }
+  | { protocol: typeof providerProtocolVersion; type: "health"; session_token: string }
+  | { protocol: typeof providerProtocolVersion; type: "translate"; session_token: string; request_id: string; text: string }
+  | { protocol: typeof providerProtocolVersion; type: "shutdown"; session_token: string };
+
+export type ProviderResponse =
+  | { protocol: typeof providerProtocolVersion; type: "hello_ack"; request_id?: string }
+  | { protocol: typeof providerProtocolVersion; type: "ready" }
+  | { protocol: typeof providerProtocolVersion; type: "health"; status: "ok" }
+  | { protocol: typeof providerProtocolVersion; type: "translation"; request_id: string; text: string }
+  | { protocol: typeof providerProtocolVersion; type: "error"; code: "invalid_frame" | "unauthorized" | "unsupported_protocol" | "not_ready" | "internal_error"; request_id?: string }
+  | { protocol: typeof providerProtocolVersion; type: "shutdown_ack" };
+
+export function serializeProviderFrame(message: ProviderRequest | ProviderResponse): string {
+  return `${JSON.stringify(message)}\n`;
+}
+
+export function parseProviderRequest(frame: string): ProviderRequest | null {
+  if (!frame.endsWith("\n") || frame.slice(0, -1).includes("\n")) return null;
+  try {
+    const value = JSON.parse(frame.slice(0, -1)) as Partial<ProviderRequest>;
+    if (value.protocol !== providerProtocolVersion || typeof value.type !== "string" || typeof value.session_token !== "string" || !value.session_token) return null;
+    if (value.type === "hello" || value.type === "health" || value.type === "shutdown") return value as ProviderRequest;
+    if (value.type === "translate" && typeof value.request_id === "string" && typeof value.text === "string") return value as ProviderRequest;
+    return null;
+  } catch {
+    return null;
+  }
 }

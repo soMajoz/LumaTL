@@ -78,7 +78,7 @@ export async function login(input: { email: string; password: string; deviceName
   return response;
 }
 
-export async function createLaunchSession(input: { gameId: string; gameVersion: string; fingerprint?: string }): Promise<{ session: LaunchSession; release: { id: string }; online_check: { required: boolean; verified: boolean } }> {
+export async function createLaunchSession(input: { gameId: string; gameVersion: string; fingerprint?: string }): Promise<{ session: LaunchSession; provider_session_token: string; release: { id: string }; online_check: { required: boolean; verified: boolean } }> {
   const token = localStorage.getItem("lumatl.access_token");
   const deviceId = localStorage.getItem("lumatl.device_id");
   if (!token || !deviceId) throw new Error("authentication_required");
@@ -87,6 +87,10 @@ export async function createLaunchSession(input: { gameId: string; gameVersion: 
     headers: { authorization: `Bearer ${token}` },
     body: JSON.stringify({ game_id: input.gameId, game_version: input.gameVersion, fingerprint: input.fingerprint, device_id: deviceId }),
   });
+}
+
+export async function startProvider(providerSessionToken: string): Promise<{ pipe_name: string; protocol: number }> {
+  return invoke("start_provider", { sessionToken: providerSessionToken });
 }
 
 export async function submitBugReport(input: { gameId: string; gameVersion: string; releaseId?: string; title: string; description: string; diagnosticConsent: boolean }): Promise<BugReport> {

@@ -187,7 +187,7 @@ app.post("/launch-sessions", async (request, reply) => {
   if (!selection) return reply.code(404).send({ error: "game not found" });
   if (!selection.release) return reply.code(409).send({ error: "translation_unavailable", reason: selection.reason });
 
-  const session = createLaunchSession(authStore, {
+  const grant = createLaunchSession(authStore, {
     user_id: auth.user.id,
     device_id: auth.device.id,
     game_id: body.game_id,
@@ -195,7 +195,8 @@ app.post("/launch-sessions", async (request, reply) => {
     release_id: selection.release.id,
   });
   return reply.code(201).send({
-    session,
+    session: grant.session,
+    provider_session_token: grant.provider_session_token,
     release: selection.release,
     online_check: { required: true, verified: true },
   });

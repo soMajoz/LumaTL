@@ -90,7 +90,7 @@ The shared domain layer contains a deterministic release resolver and the demo A
 
 The API uses demo data/tokens. Real PostgreSQL, JWT/refresh storage, S3 signed URLs, billing and admin authentication are not connected yet.
 
-The package builder has RSA-SHA256 manifest signing, SHA-256 file hashing and manifest writing. Full encrypted archive delivery, key management and S3 upload are not implemented yet.
+The package builder has RSA-SHA256 manifest signing, SHA-256 file hashing, AES-256-GCM payload encryption/decryption helpers and manifest writing. The Ren'Py bootstrap now speaks the versioned authenticated newline JSON protocol over a Windows Named Pipe, and the Tauri shell can start a short-lived provider server. Full encrypted archive delivery, server-side envelope/KMS key management and S3 upload are not implemented yet.
 
 ## Verification
 
@@ -135,8 +135,8 @@ pnpm --filter @lumatl/desktop-loader tauri:build
 1. Add a PostgreSQL driver, migration runner and repositories behind the current auth/release/support contracts.
 2. Replace the development auth secret and in-memory refresh/session store with persistent key rotation, token revocation and device limits.
 3. Add platform-aware game discovery and verified installation registration in the launcher.
-4. Replace localhost HTTP bridge with a real Windows named pipe.
-5. Implement encrypted translation payload delivery without writing decrypted files into the game folder.
+4. Load encrypted package artifacts into the provider and replace the current echo translation handler with release-specific in-memory lookup data.
+5. Add server-side envelope/KMS key delivery and S3-compatible signed artifact URLs without writing decrypted files into the game folder.
 6. Add a real Ren'Py fixture and end-to-end launch with translation.
 7. Add S3-compatible storage and short-lived signed URLs.
 8. Add billing abstraction and webhook handling.

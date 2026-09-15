@@ -5,6 +5,8 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
+mod provider;
+
 #[derive(Serialize)]
 struct RuntimeInfo {
     provider: &'static str,
@@ -269,6 +271,11 @@ fn device_fingerprint() -> String {
     "lumatl-device-".to_string() + &format!("{:016x}", hasher.finish())
 }
 
+#[tauri::command]
+fn start_provider(session_token: String) -> Result<provider::ProviderHandle, String> {
+    provider::start(session_token)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -276,7 +283,8 @@ pub fn run() {
             runtime_info,
             discover_game_candidates,
             verify_game_folder,
-            device_fingerprint
+            device_fingerprint,
+            start_provider
         ])
         .run(tauri::generate_context!())
         .expect("error while running LumaTL");

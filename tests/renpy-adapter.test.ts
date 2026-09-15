@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -44,5 +44,13 @@ describe("Ren'Py adapter", () => {
     const plan = planRenpyMemoryProviderLaunch({ gameRoot: "C:/game", executablePath: "C:/game/game.exe", bootstrapRoot: "C:/lumatl", pipeName: "lumatl-test", language: "ru" });
     expect(plan.translationFileOperations).toEqual([]);
     expect(plan.env.LUMATL_MEMORY_PROVIDER).toBe("1");
+  });
+
+  it("uses the authenticated Windows named-pipe protocol in the Ren'Py bootstrap", () => {
+    const bootstrap = readFileSync(join(process.cwd(), "packages/renpy-adapter/bootstrap/lumatl_bootstrap.rpy"), "utf8");
+    expect(bootstrap).toContain("LUMATL_SESSION_TOKEN");
+    expect(bootstrap).toContain('pipe\\\\');
+    expect(bootstrap).toContain('"protocol": 1');
+    expect(bootstrap).not.toContain("urllib.request");
   });
 });
