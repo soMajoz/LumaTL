@@ -1,0 +1,20 @@
+{
+  "name": "lumatl",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@9.15.4",
+  "scripts": {
+    "dev:loader": "pnpm --filter @lumatl/desktop-loader dev",
+    "dev:site": "pnpm --filter @lumatl/web-site dev",
+    "dev:admin": "pnpm --filter @lumatl/admin-panel dev",
+    "dev:api": "pnpm --filter @lumatl/api-server dev",
+    "test": "vitest run",
+    "build": "pnpm -r --if-present build",
+    "typecheck": "tsc -p tsconfig.base.json --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "vitest": "^2.1.8",
+    "typescript": "^5.7.2"
+  }
+}

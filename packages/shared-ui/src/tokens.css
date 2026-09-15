@@ -1,0 +1,11 @@
+:root {
+  --luma-ink: #0b1016;
+  --luma-panel: #121a22;
+  --luma-panel-raised: #18232d;
+  --luma-line: rgba(222, 239, 245, 0.12);
+  --luma-text: #edf5f4;
+  --luma-muted: #91a0a8;
+  --luma-cyan: #8df4dd;
+  --luma-gold: #f0c674;
+  --luma-coral: #ff8a7a;
+}

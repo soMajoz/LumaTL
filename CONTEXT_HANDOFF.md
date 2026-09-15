@@ -1,0 +1,147 @@
+# LumaTL: context handoff
+
+## Product
+
+LumaTL ("light for translated stories") is a Windows-first, closed subscription loader for translations of Ren'Py games, visual novels and doujinshi.
+
+Fixed decisions:
+
+- Brand: `LumaTL`.
+- Plans: `Free`, `VIP`, `Premium`, ordered Free < VIP < Premium.
+- First engine: Ren'Py only.
+- Loader never downloads original game files.
+- MVP should connect translation during game launch and avoid unpacking translation files into the game folder.
+- Runtime strategy: local memory/runtime provider.
+- Current bridge: temporary localhost HTTP bridge.
+- Production bridge to implement next: Windows named pipe.
+- Visual language: premium private catalog, dark ink background, pale text, luminous cyan, warm gold, restrained coral, moon/orbit/glyph associations.
+- First loader screen after login: library/catalog.
+
+## Workspace
+
+Current project path:
+
+`E:\LumaTranslate`
+
+The old path `C:\Users\gagar\OneDrive\Рабочий стол\TranslateManager` was not found after Windows reinstall. The project was recreated in the current workspace.
+
+## Stack
+
+- pnpm workspaces
+- TypeScript
+- React + Vite + Tauri 2 + Rust desktop loader
+- Next.js website
+- Next.js admin panel
+- Fastify API server
+- Vitest tests
+- Planned production services: PostgreSQL, S3-compatible storage, Stripe-compatible billing abstraction
+
+Environment verified after reinstall:
+
+- Node `v24.18.1`
+- pnpm `9.15.4`
+- Rust `1.96.0`
+- Cargo `1.96.0`
+- Tauri CLI `2.x`
+
+## Project areas
+
+- `apps/desktop-loader`: catalog UI, filters, installed/update states, game detail modal, profile, settings, Tauri shell.
+- `apps/web-site`: LumaTL public page, catalog preview and Free/VIP/Premium plans.
+- `apps/admin-panel`: package/release dashboard with Draft, Internal test and Published states.
+- `apps/api-server`: Fastify demo API and catalog domain data.
+- `packages/shared-types`: tiers, package manifest, encrypted payload types, access rules and validation.
+- `packages/shared-ui`: brand constants and color tokens.
+- `packages/renpy-adapter`: Ren'Py folder detection and launch plan.
+- `packages/renpy-adapter/bootstrap/lumatl_bootstrap.rpy`: runtime translation hook.
+- `tools/package-builder`: manifest signing, file hashing and manifest writing.
+- `tools/renpy-inspector`: CLI for inspecting a Ren'Py folder.
+- `tests`: access rules, manifest validation and Ren'Py adapter tests.
+- `assets/brand/lumatl-logo.svg`: LumaTL logo.
+- `outputs`: earlier desktop/mobile visual previews.
+
+## Current implementation
+
+Shared manifest validation checks package id, game id, engine, signature, tier, install strategy, required game version, encrypted payload hash and safe relative file paths.
+
+The Ren'Py adapter checks `game/`, `.rpa`, `.rpy`, `.rpyc`, `.py` and executable signals. Its launch plan sets `RENPY_LANGUAGE`, `RENPY_SEARCHPATH`, `LUMATL_PIPE_NAME` and `LUMATL_MEMORY_PROVIDER`. It returns `translationFileOperations: []` to preserve the no-unpack strategy.
+
+The API currently has demo endpoints:
+
+```text
+GET  /health
+POST /auth/login
+POST /auth/refresh
+GET  /me
+GET  /catalog
+GET  /games/:id
+GET  /updates/loader
+```
+
+The API uses demo data/tokens. Real PostgreSQL, JWT/refresh storage, S3 signed URLs, billing and admin authentication are not connected yet.
+
+The package builder has RSA-SHA256 manifest signing, SHA-256 file hashing and manifest writing. Full encrypted archive delivery, key management and S3 upload are not implemented yet.
+
+## Verification
+
+Last test run:
+
+```text
+Test Files  3 passed (3)
+Tests       5 passed (5)
+```
+
+Successful builds: desktop Vite, Tauri release, website, admin panel, API TypeScript, Ren'Py inspector and package-builder.
+
+Tauri artifacts:
+
+- `apps/desktop-loader/src-tauri/target/release/lumatl-loader.exe`
+- `apps/desktop-loader/src-tauri/target/release/bundle/msi/LumaTL Loader_0.1.0_x64_en-US.msi`
+- `apps/desktop-loader/src-tauri/target/release/bundle/nsis/LumaTL Loader_0.1.0_x64-setup.exe`
+
+## Commands
+
+```powershell
+pnpm install
+pnpm test
+pnpm --filter @lumatl/desktop-loader dev
+pnpm --filter @lumatl/web-site dev
+pnpm --filter @lumatl/admin-panel dev
+pnpm --filter @lumatl/api-server dev
+pnpm --filter @lumatl/desktop-loader tauri:build
+```
+
+## Rules for future work
+
+- Do not return to unpacking translations into the game folder as the primary strategy.
+- Do not distribute original game files through LumaTL.
+- Do not treat the demo API as production-ready.
+- Do not commit private keys or tokens.
+- Validate signature, game id, engine, required game version, tier and safe paths before granting access.
+- Do not delete user changes without explicit instruction.
+
+## Next priorities
+
+1. Replace localhost HTTP bridge with a real Windows named pipe.
+2. Implement encrypted translation payload delivery without writing decrypted files into the game folder.
+3. Add a real Ren'Py fixture and end-to-end launch with translation.
+4. Add PostgreSQL schema/migrations for users, games, versions, packages, subscriptions, devices and install history.
+5. Add JWT access/refresh, password hashing, device binding and admin roles.
+6. Add S3-compatible storage and short-lived signed URLs.
+7. Add billing abstraction and webhook handling.
+8. Complete admin creation/upload/publish flow.
+9. Add rollback journal and crash-safe provider lifecycle.
+10. Run visual QA at desktop 1366x768/1920x1080 and mobile widths.
+
+## Prompt for the next chat
+
+```text
+Продолжай разработку LumaTL в каталоге
+E:\LumaTranslate.
+
+LumaTL — Windows-first закрытый подписочный loader переводов для Ren'Py. Он не скачивает оригинальные игры и не должен распаковывать перевод в папку игры. Доступы: Free, VIP, Premium. Первый экран desktop-loader — каталог. Стек: pnpm workspace, React/Vite/Tauri 2/Rust, Next.js website/admin, Fastify API, shared-types, shared-ui, Ren'Py adapter, package-builder и renpy-inspector.
+
+Проект восстановлен. Сначала прочитай CONTEXT_HANDOFF.md и README.md, затем запусти pnpm test; ожидается 5/5. Готовые Tauri-артефакты находятся в apps/desktop-loader/src-tauri/target/release/. API demo-only, PostgreSQL/S3/Stripe/JWT ещё не подключены. Runtime provider использует временный localhost HTTP bridge. Главный следующий этап — Windows named pipe и encrypted translation payload delivery без записи расшифрованных файлов в game folder.
+
+Перед изменениями предложи короткий технический план, затем реализуй и проверь тестами. Не делай DLL memory injection и не возвращайся к распаковке перевода в папку игры.
+```
