@@ -7,6 +7,7 @@ import {
   closeLaunchSession,
   createAuthStore,
   createLaunchSession,
+  hashOpaqueToken,
   login,
   refreshAccessToken,
 } from "./auth.js";
@@ -31,6 +32,8 @@ import {
 import { createPostgresPool } from "./db/client.js";
 import { apiMigrations } from "./db/migrations.js";
 import { applyMigrations } from "./db/runner.js";
+import { insertLaunchSession, insertRefreshToken, loadAuthStore, updateLaunchSession, upsertDevice } from "./db/auth-repository.js";
+import { insertAuditEvent } from "./db/audit-repository.js";
 import {
   insertApprovalRequest,
   insertRelease,
@@ -53,6 +56,7 @@ const authSecret = process.env.LUMATL_AUTH_SECRET ?? "lumatl-development-secret-
 const persistencePool = process.env.DATABASE_URL && process.env.NODE_ENV !== "test" ? createPostgresPool() : null;
 if (persistencePool) await applyMigrations(persistencePool, apiMigrations);
 if (persistencePool) {
+  await loadAuthStore(persistencePool, authStore);
   releaseStore.clear();
   for (const release of await loadAllReleases(persistencePool)) releaseStore.set(release.id, release);
   for (const approvalRequest of await loadApprovalRequests(persistencePool)) approvalStore.set(approvalRequest.id, approvalRequest);
@@ -108,6 +112,18 @@ async function resolveReleaseForRequest(gameId: string, gameVersion: string, fin
   return resolveGameRelease(gameId, gameVersion, fingerprint, tier);
 }
 
+async function recordAudit(actorId: string, eventType: string, targetType: string, targetId: string, details: Record<string, unknown>): Promise<void> {
+  if (!persistencePool) return;
+  await insertAuditEvent(persistencePool, {
+    id: `audit-${randomUUID()}`,
+    actor_id: actorId,
+    event_type: eventType,
+    target_type: targetType,
+    target_id: targetId,
+    details,
+  });
+}
+
 app.get("/health", async () => ({ ok: true, service: "lumatl-api" }));
 app.post("/auth/login", async (request, reply) => {
   const body = (request.body ?? {}) as Partial<{ email: string; password: string; device_name: string; device_fingerprint: string }>;
@@ -119,6 +135,11 @@ app.post("/auth/login", async (request, reply) => {
     device_fingerprint: body.device_fingerprint,
   }, authSecret);
   if (!result) return reply.code(401).send({ error: "invalid_credentials" });
+  if (persistencePool) {
+    await upsertDevice(persistencePool, result.device);
+    const refreshRecord = authStore.refreshTokens.get(hashOpaqueToken(result.refresh_token));
+    if (refreshRecord) await insertRefreshToken(persistencePool, result.refresh_token, refreshRecord);
+  }
   return result;
 });
 app.post("/auth/refresh", async (request, reply) => {
@@ -191,6 +212,7 @@ app.post("/games/:id/releases", async (request, reply) => {
   };
   releaseStore.set(release.id, release);
   if (persistencePool) await insertRelease(persistencePool, release);
+  await recordAudit(auth.user.id, "release_uploaded", "translation_release", release.id, { game_id: gameId, package_id: release.package_id });
   return reply.code(201).send({ release });
 });
 app.post("/releases/:id/actions", async (request, reply) => {
@@ -204,9 +226,12 @@ app.post("/releases/:id/actions", async (request, reply) => {
   if (!decision.ok) return reply.code(releaseStatusCode(decision.code)).send({ error: decision.code });
   if ("requires_approval" in decision) {
     const approvalRequest = await createApprovalRequest(release, decision.request_kind, actorFor(auth));
+    await recordAudit(auth.user.id, "approval_requested", "approval_request", approvalRequest.id, { release_id: release.id, action });
     return reply.code(202).send({ approval_request: approvalRequest, release });
   }
-  return { release: await setReleaseStatus(release, decision.next_status) };
+  const updatedRelease = await setReleaseStatus(release, decision.next_status);
+  await recordAudit(auth.user.id, "release_state_changed", "translation_release", release.id, { action, status: updatedRelease.status });
+  return { release: updatedRelease };
 });
 app.get("/approval-requests", async (request, reply) => {
   const auth = authenticatedRequest(request);
@@ -230,6 +255,7 @@ app.post("/approval-requests/:id/decide", async (request, reply) => {
     const updatedRequest = { ...approvalRequest, status: "rejected" as const, decided_by: actor.user_id, decision_reason: (request.body as { reason?: string })?.reason, decided_at: new Date().toISOString() };
     approvalStore.set(updatedRequest.id, updatedRequest);
     if (persistencePool) await updateApprovalRequest(persistencePool, updatedRequest);
+    await recordAudit(actor.user_id, "approval_rejected", "approval_request", updatedRequest.id, { release_id: release.id, reason: updatedRequest.decision_reason ?? null });
     return { approval_request: updatedRequest, release };
   }
   const transition = authorizeReleaseAction({ action: approvalRequest.kind, release, actor });
@@ -237,7 +263,9 @@ app.post("/approval-requests/:id/decide", async (request, reply) => {
   const updatedRequest = { ...approvalRequest, status: "approved" as const, decided_by: actor.user_id, decision_reason: (request.body as { reason?: string })?.reason, decided_at: new Date().toISOString() };
   approvalStore.set(updatedRequest.id, updatedRequest);
   if (persistencePool) await updateApprovalRequest(persistencePool, updatedRequest);
-  return { approval_request: updatedRequest, release: await setReleaseStatus(release, transition.next_status) };
+  const updatedRelease = await setReleaseStatus(release, transition.next_status);
+  await recordAudit(actor.user_id, "approval_approved", "approval_request", updatedRequest.id, { release_id: release.id, status: updatedRelease.status });
+  return { approval_request: updatedRequest, release: updatedRelease };
 });
 app.get("/games/:id/sources", async (request, reply) => {
   const gameId = (request.params as { id: string }).id;
@@ -370,6 +398,11 @@ app.post("/launch-sessions", async (request, reply) => {
     game_version: body.game_version,
     release_id: selection.release.id,
   });
+  if (persistencePool) {
+    const providerTokenHash = authStore.providerTokenHashes.get(grant.session.id);
+    if (!providerTokenHash) return reply.code(500).send({ error: "launch_session_persistence_failed" });
+    await insertLaunchSession(persistencePool, grant.session, providerTokenHash);
+  }
   return reply.code(201).send({
     session: grant.session,
     provider_session_token: grant.provider_session_token,
@@ -397,6 +430,10 @@ app.post("/launch-sessions/:id/close", async (request, reply) => {
   if (!auth) return reply.code(401).send({ error: "authentication_required" });
   const closed = closeLaunchSession(authStore, (request.params as { id: string }).id, auth.user.id);
   if (!closed) return reply.code(404).send({ error: "launch_session_not_found" });
+  if (persistencePool) {
+    const session = authStore.launchSessions.get((request.params as { id: string }).id);
+    if (session) await updateLaunchSession(persistencePool, session);
+  }
   return { ok: true };
 });
 

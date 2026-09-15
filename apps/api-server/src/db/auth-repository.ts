@@ -1,0 +1,137 @@
+import type { AuthStore } from "../auth.js";
+import { hashOpaqueToken, type AuthUserRecord } from "../auth.js";
+import type { DeviceRecord, LaunchSession, SubscriptionStatus, SubscriptionTier, SystemRole } from "@lumatl/shared-types";
+
+export type AuthRepositoryClient = {
+  query(text: string, values?: readonly unknown[]): Promise<{ rows: readonly Record<string, unknown>[] }>;
+};
+
+function iso(value: unknown): string {
+  return new Date(String(value)).toISOString();
+}
+
+export async function loadAuthStore(client: AuthRepositoryClient, store: AuthStore): Promise<void> {
+  const [users, roles, scopes, devices, refreshTokens, launchSessions] = await Promise.all([
+    client.query(`
+      SELECT u.id, u.email, u.password_hash, u.active,
+             s.tier, s.status
+        FROM users u
+        LEFT JOIN LATERAL (
+          SELECT tier, status
+            FROM subscriptions
+           WHERE user_id = u.id
+           ORDER BY updated_at DESC
+           LIMIT 1
+        ) s ON TRUE
+       WHERE u.active = TRUE
+       ORDER BY u.id
+    `),
+    client.query("SELECT user_id, role FROM user_roles ORDER BY user_id, role"),
+    client.query("SELECT publisher_id, game_id FROM publisher_title_scopes WHERE status = 'active' ORDER BY publisher_id, game_id"),
+    client.query("SELECT id, user_id, name, fingerprint, status, first_seen_at, last_seen_at FROM devices"),
+    client.query("SELECT token_hash, user_id, device_id, expires_at FROM refresh_tokens WHERE revoked_at IS NULL"),
+    client.query("SELECT id, user_id, device_id, game_id, game_version, release_id, status, created_at, expires_at, provider_token_hash FROM launch_sessions"),
+  ]);
+
+  const rolesByUser = new Map<string, SystemRole[]>();
+  for (const row of roles.rows) {
+    const role = row.role as SystemRole;
+    if (!rolesByUser.has(String(row.user_id))) rolesByUser.set(String(row.user_id), []);
+    rolesByUser.get(String(row.user_id))!.push(role);
+  }
+  const gamesByPublisher = new Map<string, string[]>();
+  for (const row of scopes.rows) {
+    if (!gamesByPublisher.has(String(row.publisher_id))) gamesByPublisher.set(String(row.publisher_id), []);
+    gamesByPublisher.get(String(row.publisher_id))!.push(String(row.game_id));
+  }
+
+  store.users.clear();
+  for (const row of users.rows) {
+    const id = String(row.id);
+    const user: AuthUserRecord = {
+      id,
+      email: String(row.email),
+      password_hash: String(row.password_hash),
+      subscription_tier: (row.tier ?? "free") as SubscriptionTier,
+      subscription_status: (row.status ?? "cancelled") as SubscriptionStatus,
+      roles: rolesByUser.get(id) ?? ["customer"],
+      assigned_game_ids: gamesByPublisher.get(id) ?? [],
+    };
+    store.users.set(id, user);
+  }
+
+  store.devices.clear();
+  for (const row of devices.rows) {
+    const device: DeviceRecord = {
+      id: String(row.id),
+      user_id: String(row.user_id),
+      name: String(row.name),
+      fingerprint: String(row.fingerprint),
+      status: row.status as DeviceRecord["status"],
+      first_seen_at: iso(row.first_seen_at),
+      last_seen_at: iso(row.last_seen_at),
+    };
+    store.devices.set(device.id, device);
+  }
+
+  store.refreshTokens.clear();
+  for (const row of refreshTokens.rows) {
+    store.refreshTokens.set(String(row.token_hash), {
+      user_id: String(row.user_id),
+      device_id: String(row.device_id),
+      expires_at: Date.parse(iso(row.expires_at)),
+    });
+  }
+
+  store.launchSessions.clear();
+  store.providerTokenHashes.clear();
+  for (const row of launchSessions.rows) {
+    const session: LaunchSession = {
+      id: String(row.id),
+      user_id: String(row.user_id),
+      device_id: String(row.device_id),
+      game_id: String(row.game_id),
+      game_version: String(row.game_version),
+      release_id: String(row.release_id),
+      status: row.status as LaunchSession["status"],
+      created_at: iso(row.created_at),
+      expires_at: iso(row.expires_at),
+    };
+    store.launchSessions.set(session.id, session);
+    store.providerTokenHashes.set(session.id, String(row.provider_token_hash));
+  }
+}
+
+export async function upsertDevice(client: AuthRepositoryClient, device: DeviceRecord): Promise<void> {
+  await client.query(
+    `INSERT INTO devices (id, user_id, name, fingerprint, status, first_seen_at, last_seen_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, status = EXCLUDED.status, last_seen_at = EXCLUDED.last_seen_at`,
+    [device.id, device.user_id, device.name, device.fingerprint, device.status, device.first_seen_at, device.last_seen_at],
+  );
+}
+
+export async function insertRefreshToken(client: AuthRepositoryClient, token: string, record: { user_id: string; device_id: string; expires_at: number }): Promise<void> {
+  const tokenHash = hashOpaqueToken(token);
+  await client.query(
+    `INSERT INTO refresh_tokens (id, user_id, device_id, token_hash, expires_at)
+     VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (token_hash) DO UPDATE SET expires_at = EXCLUDED.expires_at, revoked_at = NULL`,
+    [`refresh-${tokenHash}`, record.user_id, record.device_id, tokenHash, new Date(record.expires_at).toISOString()],
+  );
+}
+
+export async function insertLaunchSession(client: AuthRepositoryClient, session: LaunchSession, providerTokenHash: string): Promise<void> {
+  await client.query(
+    `INSERT INTO launch_sessions (id, user_id, device_id, game_id, release_id, game_version, provider_token_hash, status, created_at, expires_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [session.id, session.user_id, session.device_id, session.game_id, session.release_id, session.game_version, providerTokenHash, session.status, session.created_at, session.expires_at],
+  );
+}
+
+export async function updateLaunchSession(client: AuthRepositoryClient, session: LaunchSession): Promise<void> {
+  await client.query(
+    `UPDATE launch_sessions SET status = $1, expires_at = $2, closed_at = CASE WHEN $1 = 'closed' THEN $2 ELSE closed_at END WHERE id = $3`,
+    [session.status, session.expires_at, session.id],
+  );
+}

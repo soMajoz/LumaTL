@@ -15,12 +15,12 @@ import type {
   SystemRole,
 } from "@lumatl/shared-types";
 
-type UserRecord = AuthenticatedUser & {
+export type AuthUserRecord = AuthenticatedUser & {
   password_hash: string;
 };
 
 export type AuthStore = {
-  users: Map<string, UserRecord>;
+  users: Map<string, AuthUserRecord>;
   devices: Map<string, DeviceRecord>;
   refreshTokens: Map<string, { user_id: string; device_id: string; expires_at: number }>;
   launchSessions: Map<string, LaunchSession>;
@@ -70,6 +70,10 @@ export function hashPassword(password: string): string {
   return `scrypt$${toBase64Url(salt)}$${toBase64Url(hash)}`;
 }
 
+export function hashOpaqueToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
 export function verifyPassword(password: string, encoded: string): boolean {
   const [algorithm, encodedSalt, encodedHash] = encoded.split("$");
   if (algorithm !== "scrypt" || !encodedSalt || !encodedHash) return false;
@@ -112,7 +116,7 @@ export function verifyAccessToken(token: string, secret: string, now = Date.now(
 }
 
 export function createAuthStore(): AuthStore {
-  const user: UserRecord = {
+  const user: AuthUserRecord = {
     id: "user-demo",
     email: "demo@lumatl.local",
     password_hash: hashPassword("demo-password"),
@@ -121,7 +125,7 @@ export function createAuthStore(): AuthStore {
     roles: ["customer"],
     assigned_game_ids: [],
   };
-  const admin: UserRecord = {
+  const admin: AuthUserRecord = {
     id: "user-admin",
     email: "admin@lumatl.local",
     password_hash: hashPassword("admin-password"),
@@ -130,7 +134,7 @@ export function createAuthStore(): AuthStore {
     roles: ["admin"],
     assigned_game_ids: [],
   };
-  const publisher: UserRecord = {
+  const publisher: AuthUserRecord = {
     id: "user-publisher",
     email: "publisher@lumatl.local",
     password_hash: hashPassword("publisher-password"),
@@ -148,7 +152,7 @@ export function createAuthStore(): AuthStore {
   };
 }
 
-export function publicUser(user: UserRecord): AuthenticatedUser {
+export function publicUser(user: AuthUserRecord): AuthenticatedUser {
   const { password_hash: _passwordHash, ...safeUser } = user;
   return safeUser;
 }
@@ -184,7 +188,7 @@ export function login(
   const exp = iat + accessTokenLifetimeSeconds;
   const accessToken = createAccessToken({ sub: user.id, device_id: device.id, session_id: sessionId, type: "access", iat, exp }, secret);
   const refreshToken = `rt_${toBase64Url(randomBytes(32))}`;
-  store.refreshTokens.set(refreshToken, { user_id: user.id, device_id: device.id, expires_at: now + refreshTokenLifetimeMs });
+  store.refreshTokens.set(hashOpaqueToken(refreshToken), { user_id: user.id, device_id: device.id, expires_at: now + refreshTokenLifetimeMs });
 
   return {
     access_token: accessToken,
@@ -196,9 +200,10 @@ export function login(
 }
 
 export function refreshAccessToken(store: AuthStore, refreshToken: string, secret: string, now = Date.now()): string | null {
-  const record = store.refreshTokens.get(refreshToken);
+  const refreshTokenHash = hashOpaqueToken(refreshToken);
+  const record = store.refreshTokens.get(refreshTokenHash);
   if (!record || record.expires_at <= now) {
-    if (record) store.refreshTokens.delete(refreshToken);
+    if (record) store.refreshTokens.delete(refreshTokenHash);
     return null;
   }
   const device = store.devices.get(record.device_id);
@@ -246,7 +251,7 @@ export function createLaunchSession(
     expires_at: new Date(now + launchSessionLifetimeMs).toISOString(),
   };
   store.launchSessions.set(session.id, session);
-  store.providerTokenHashes.set(session.id, createHash("sha256").update(providerSessionToken).digest("hex"));
+  store.providerTokenHashes.set(session.id, hashOpaqueToken(providerSessionToken));
   return { session, provider_session_token: providerSessionToken };
 }
 

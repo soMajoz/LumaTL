@@ -23,6 +23,14 @@ describe("authenticated launch sessions", () => {
     expect(credentials.access_token).toEqual(expect.any(String));
     expect(credentials.device.id).toEqual(expect.any(String));
 
+    const refreshed = await app.inject({
+      method: "POST",
+      url: "/auth/refresh",
+      payload: { refresh_token: (login.json() as { refresh_token: string }).refresh_token },
+    });
+    expect(refreshed.statusCode).toBe(200);
+    expect(refreshed.json().access_token).toEqual(expect.any(String));
+
     const launch = await app.inject({
       method: "POST",
       url: "/launch-sessions",
