@@ -1,0 +1,78 @@
+import { afterAll, describe, expect, it } from "vitest";
+import { app } from "../apps/api-server/src/server";
+
+describe("authenticated launch sessions", () => {
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it("logs in and binds a device before creating a translated launch session", async () => {
+    const login = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: "demo@lumatl.local",
+        password: "demo-password",
+        device_name: "QA desktop",
+        device_fingerprint: "device-fingerprint-qa",
+      },
+    });
+
+    expect(login.statusCode).toBe(200);
+    const credentials = login.json() as { access_token: string; device: { id: string } };
+    expect(credentials.access_token).toEqual(expect.any(String));
+    expect(credentials.device.id).toEqual(expect.any(String));
+
+    const launch = await app.inject({
+      method: "POST",
+      url: "/launch-sessions",
+      headers: { authorization: `Bearer ${credentials.access_token}` },
+      payload: {
+        game_id: "game-aurora",
+        game_version: "3",
+        device_id: credentials.device.id,
+      },
+    });
+
+    expect(launch.statusCode).toBe(201);
+    expect(launch.json()).toMatchObject({
+      session: { game_id: "game-aurora", release_id: "aurora-v3-latest", status: "active" },
+      online_check: { required: true, verified: true },
+    });
+  });
+
+  it("does not create a session for an uncovered game version", async () => {
+    const login = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: "demo@lumatl.local",
+        password: "demo-password",
+        device_name: "QA desktop 2",
+        device_fingerprint: "device-fingerprint-qa-2",
+      },
+    });
+    const credentials = login.json() as { access_token: string; device: { id: string } };
+
+    const launch = await app.inject({
+      method: "POST",
+      url: "/launch-sessions",
+      headers: { authorization: `Bearer ${credentials.access_token}` },
+      payload: { game_id: "game-aurora", game_version: "2", device_id: credentials.device.id },
+    });
+
+    expect(launch.statusCode).toBe(409);
+    expect(launch.json()).toEqual({ error: "translation_unavailable", reason: "no_compatible_release" });
+  });
+
+  it("rejects an unauthenticated launch request", async () => {
+    const launch = await app.inject({
+      method: "POST",
+      url: "/launch-sessions",
+      payload: { game_id: "game-aurora", game_version: "3", device_id: "device-unknown" },
+    });
+
+    expect(launch.statusCode).toBe(401);
+    expect(launch.json()).toEqual({ error: "authentication_required" });
+  });
+});

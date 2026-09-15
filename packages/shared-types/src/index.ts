@@ -1,6 +1,15 @@
 export const subscriptionTiers = ["free", "vip", "premium"] as const;
 export type SubscriptionTier = (typeof subscriptionTiers)[number];
 
+export const subscriptionStatuses = ["active", "past_due", "paused", "cancelled"] as const;
+export type SubscriptionStatus = (typeof subscriptionStatuses)[number];
+
+export const deviceStatuses = ["active", "revoked"] as const;
+export type DeviceStatus = (typeof deviceStatuses)[number];
+
+export const launchSessionStatuses = ["active", "closed", "expired"] as const;
+export type LaunchSessionStatus = (typeof launchSessionStatuses)[number];
+
 export const packageStatuses = ["draft", "internal_test", "published", "archived"] as const;
 export type PackageStatus = (typeof packageStatuses)[number];
 
@@ -113,6 +122,36 @@ export type ReleaseWorkflowInput = {
   action: ReleaseWorkflowAction;
   release: TranslationRelease;
   actor: ReleaseWorkflowActor;
+};
+
+export type AuthenticatedUser = {
+  id: string;
+  email: string;
+  subscription_tier: SubscriptionTier;
+  subscription_status: SubscriptionStatus;
+  roles: readonly SystemRole[];
+};
+
+export type DeviceRecord = {
+  id: string;
+  user_id: string;
+  name: string;
+  fingerprint: string;
+  status: DeviceStatus;
+  first_seen_at: string;
+  last_seen_at: string;
+};
+
+export type LaunchSession = {
+  id: string;
+  user_id: string;
+  device_id: string;
+  game_id: string;
+  game_version: string;
+  release_id: string;
+  status: LaunchSessionStatus;
+  created_at: string;
+  expires_at: string;
 };
 
 function hasRole(actor: ReleaseWorkflowActor, role: SystemRole): boolean {

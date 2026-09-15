@@ -1,0 +1,244 @@
+import {
+  createHmac,
+  randomBytes,
+  randomUUID,
+  scryptSync,
+  timingSafeEqual,
+} from "node:crypto";
+import type {
+  AuthenticatedUser,
+  DeviceRecord,
+  LaunchSession,
+  SubscriptionStatus,
+  SubscriptionTier,
+  SystemRole,
+} from "@lumatl/shared-types";
+
+type UserRecord = AuthenticatedUser & {
+  password_hash: string;
+};
+
+export type AuthStore = {
+  users: Map<string, UserRecord>;
+  devices: Map<string, DeviceRecord>;
+  refreshTokens: Map<string, { user_id: string; device_id: string; expires_at: number }>;
+  launchSessions: Map<string, LaunchSession>;
+};
+
+export type AccessTokenClaims = {
+  sub: string;
+  device_id: string;
+  session_id: string;
+  type: "access";
+  iat: number;
+  exp: number;
+};
+
+export type LoginInput = {
+  email: string;
+  password: string;
+  device_name: string;
+  device_fingerprint: string;
+};
+
+export type LoginResult = {
+  access_token: string;
+  refresh_token: string;
+  expires_in: number;
+  user: AuthenticatedUser;
+  device: DeviceRecord;
+};
+
+const accessTokenLifetimeSeconds = 15 * 60;
+const refreshTokenLifetimeMs = 30 * 24 * 60 * 60 * 1000;
+const launchSessionLifetimeMs = 30 * 60 * 1000;
+
+function toBase64Url(value: Uint8Array | string): string {
+  return Buffer.from(value).toString("base64url");
+}
+
+function fromBase64Url(value: string): Buffer {
+  return Buffer.from(value, "base64url");
+}
+
+export function hashPassword(password: string): string {
+  if (!password || password.length < 8) throw new Error("password must contain at least 8 characters");
+  const salt = randomBytes(16);
+  const hash = scryptSync(password, salt, 64);
+  return `scrypt$${toBase64Url(salt)}$${toBase64Url(hash)}`;
+}
+
+export function verifyPassword(password: string, encoded: string): boolean {
+  const [algorithm, encodedSalt, encodedHash] = encoded.split("$");
+  if (algorithm !== "scrypt" || !encodedSalt || !encodedHash) return false;
+  try {
+    const expected = fromBase64Url(encodedHash);
+    const actual = scryptSync(password, fromBase64Url(encodedSalt), expected.length);
+    return expected.length === actual.length && timingSafeEqual(expected, actual);
+  } catch {
+    return false;
+  }
+}
+
+function tokenPayload(claims: AccessTokenClaims): string {
+  return `${toBase64Url(JSON.stringify({ alg: "HS256", typ: "LumaTL" }))}.${toBase64Url(JSON.stringify(claims))}`;
+}
+
+export function createAccessToken(claims: AccessTokenClaims, secret: string): string {
+  const payload = tokenPayload(claims);
+  const signature = createHmac("sha256", secret).update(payload).digest("base64url");
+  return `${payload}.${signature}`;
+}
+
+export function verifyAccessToken(token: string, secret: string, now = Date.now()): AccessTokenClaims | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [encodedHeader, encodedClaims, encodedSignature] = parts;
+  const payload = `${encodedHeader}.${encodedClaims}`;
+  const expected = createHmac("sha256", secret).update(payload).digest();
+  const actual = fromBase64Url(encodedSignature);
+  if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return null;
+  try {
+    const header = JSON.parse(fromBase64Url(encodedHeader).toString("utf8")) as { alg?: string; typ?: string };
+    const claims = JSON.parse(fromBase64Url(encodedClaims).toString("utf8")) as AccessTokenClaims;
+    if (header.alg !== "HS256" || header.typ !== "LumaTL" || claims.type !== "access") return null;
+    if (!claims.sub || !claims.device_id || !claims.session_id || claims.exp * 1000 <= now) return null;
+    return claims;
+  } catch {
+    return null;
+  }
+}
+
+export function createAuthStore(): AuthStore {
+  const user: UserRecord = {
+    id: "user-demo",
+    email: "demo@lumatl.local",
+    password_hash: hashPassword("demo-password"),
+    subscription_tier: "vip",
+    subscription_status: "active",
+    roles: ["customer"],
+  };
+  return {
+    users: new Map([[user.id, user]]),
+    devices: new Map(),
+    refreshTokens: new Map(),
+    launchSessions: new Map(),
+  };
+}
+
+export function publicUser(user: UserRecord): AuthenticatedUser {
+  const { password_hash: _passwordHash, ...safeUser } = user;
+  return safeUser;
+}
+
+export function login(
+  store: AuthStore,
+  input: LoginInput,
+  secret: string,
+  now = Date.now(),
+): LoginResult | null {
+  const user = [...store.users.values()].find((candidate) => candidate.email.toLowerCase() === input.email.trim().toLowerCase());
+  if (!user || user.subscription_status === "cancelled" || !verifyPassword(input.password, user.password_hash)) return null;
+
+  const existingDevice = [...store.devices.values()].find(
+    (device) => device.user_id === user.id && device.fingerprint === input.device_fingerprint,
+  );
+  const timestamp = new Date(now).toISOString();
+  const device: DeviceRecord = existingDevice
+    ? { ...existingDevice, name: input.device_name.trim() || existingDevice.name, last_seen_at: timestamp, status: "active" }
+    : {
+        id: `device-${randomUUID()}`,
+        user_id: user.id,
+        name: input.device_name.trim() || "Windows device",
+        fingerprint: input.device_fingerprint,
+        status: "active",
+        first_seen_at: timestamp,
+        last_seen_at: timestamp,
+      };
+  store.devices.set(device.id, device);
+
+  const sessionId = `auth-${randomUUID()}`;
+  const iat = Math.floor(now / 1000);
+  const exp = iat + accessTokenLifetimeSeconds;
+  const accessToken = createAccessToken({ sub: user.id, device_id: device.id, session_id: sessionId, type: "access", iat, exp }, secret);
+  const refreshToken = `rt_${toBase64Url(randomBytes(32))}`;
+  store.refreshTokens.set(refreshToken, { user_id: user.id, device_id: device.id, expires_at: now + refreshTokenLifetimeMs });
+
+  return {
+    access_token: accessToken,
+    refresh_token: refreshToken,
+    expires_in: accessTokenLifetimeSeconds,
+    user: publicUser(user),
+    device,
+  };
+}
+
+export function refreshAccessToken(store: AuthStore, refreshToken: string, secret: string, now = Date.now()): string | null {
+  const record = store.refreshTokens.get(refreshToken);
+  if (!record || record.expires_at <= now) {
+    if (record) store.refreshTokens.delete(refreshToken);
+    return null;
+  }
+  const device = store.devices.get(record.device_id);
+  const user = store.users.get(record.user_id);
+  if (!device || device.status !== "active" || !user || user.subscription_status === "cancelled") return null;
+  const iat = Math.floor(now / 1000);
+  return createAccessToken({
+    sub: user.id,
+    device_id: device.id,
+    session_id: `auth-${randomUUID()}`,
+    type: "access",
+    iat,
+    exp: iat + accessTokenLifetimeSeconds,
+  }, secret);
+}
+
+export function authenticateAccessToken(store: AuthStore, token: string, secret: string, now = Date.now()): {
+  user: AuthenticatedUser;
+  device: DeviceRecord;
+  claims: AccessTokenClaims;
+} | null {
+  const claims = verifyAccessToken(token, secret, now);
+  if (!claims) return null;
+  const user = store.users.get(claims.sub);
+  const device = store.devices.get(claims.device_id);
+  if (!user || !device || device.user_id !== user.id || device.status !== "active" || user.subscription_status === "cancelled") return null;
+  return { user: publicUser(user), device, claims };
+}
+
+export function createLaunchSession(
+  store: AuthStore,
+  input: { user_id: string; device_id: string; game_id: string; game_version: string; release_id: string },
+  now = Date.now(),
+): LaunchSession {
+  const session: LaunchSession = {
+    id: `launch-${randomUUID()}`,
+    user_id: input.user_id,
+    device_id: input.device_id,
+    game_id: input.game_id,
+    game_version: input.game_version,
+    release_id: input.release_id,
+    status: "active",
+    created_at: new Date(now).toISOString(),
+    expires_at: new Date(now + launchSessionLifetimeMs).toISOString(),
+  };
+  store.launchSessions.set(session.id, session);
+  return session;
+}
+
+export function closeLaunchSession(store: AuthStore, sessionId: string, userId: string, now = Date.now()): boolean {
+  const session = store.launchSessions.get(sessionId);
+  if (!session || session.user_id !== userId || session.status !== "active") return false;
+  store.launchSessions.set(sessionId, { ...session, status: "closed", expires_at: new Date(now).toISOString() });
+  return true;
+}
+
+export const authDefaults: {
+  subscription_tier: SubscriptionTier;
+  subscription_status: SubscriptionStatus;
+  roles: readonly SystemRole[];
+} = {
+  subscription_tier: "vip",
+  subscription_status: "active",
+  roles: ["customer"],
+};

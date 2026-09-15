@@ -66,7 +66,7 @@ Shared manifest validation checks package id, game id, engine, signature, tier, 
 
 The Ren'Py adapter checks `game/`, `.rpa`, `.rpy`, `.rpyc`, `.py` and executable signals. Its launch plan sets `RENPY_LANGUAGE`, `RENPY_SEARCHPATH`, `LUMATL_PIPE_NAME` and `LUMATL_MEMORY_PROVIDER`. It returns `translationFileOperations: []` to preserve the no-unpack strategy.
 
-The API currently has demo endpoints:
+The API currently has demo and foundation endpoints:
 
 ```text
 GET  /health
@@ -76,9 +76,11 @@ GET  /me
 GET  /catalog
 GET  /games/:id
 GET  /updates/loader
+POST /launch-sessions
+POST /launch-sessions/:id/close
 ```
 
-The shared domain layer now contains a deterministic release resolver and the demo API exposes `GET /games/:id/translation?version=...`. It selects the newest active published release for the exact detected game version, ignores draft/archived/withdrawn releases and releases above the demo user's tier, and never substitutes a nearby version. Persistent release records, authenticated entitlement checks and device binding are still pending.
+The shared domain layer contains a deterministic release resolver and the demo API exposes `GET /games/:id/translation?version=...`. It selects the newest active published release for the exact detected game version, ignores draft/archived/withdrawn releases and releases above the user's tier, and never substitutes a nearby version. `POST /auth/login` now uses scrypt password verification, issues a signed short-lived access token and refresh token, and binds the session to a device fingerprint. `POST /launch-sessions` performs the online entitlement/device/version check on every translated launch and creates a short-lived launch session. The current store is in-memory for development; PostgreSQL migrations `001_release_workflow.sql` and `002_auth_device_launch.sql` define persistent users, roles, releases, approvals, devices, subscriptions, refresh tokens and launch sessions.
 
 The API uses demo data/tokens. Real PostgreSQL, JWT/refresh storage, S3 signed URLs, billing and admin authentication are not connected yet.
 
@@ -124,8 +126,8 @@ pnpm --filter @lumatl/desktop-loader tauri:build
 
 ## Next priorities
 
-1. Add PostgreSQL schema/migrations for users, games, versions, releases, packages, subscriptions, devices and install history.
-2. Add JWT access/refresh, password hashing, device binding, entitlement checks and admin/publisher approval scopes.
+1. Add a PostgreSQL driver, migration runner and repositories behind the current auth/release contracts.
+2. Replace the development auth secret and in-memory refresh/session store with persistent key rotation, token revocation and device limits.
 3. Add platform-aware game discovery and verified installation registration in the launcher.
 4. Replace localhost HTTP bridge with a real Windows named pipe.
 5. Implement encrypted translation payload delivery without writing decrypted files into the game folder.
