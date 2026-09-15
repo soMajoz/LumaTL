@@ -33,6 +33,7 @@ export type TranslationRelease = {
   status: TranslationReleaseStatus;
   published_at: string | null;
   release_sequence: number;
+  created_by: string;
 };
 
 export type ReleaseSelectionReason =
@@ -54,6 +55,139 @@ export type ReleaseSelectionInput = {
   user_tier: SubscriptionTier;
   releases: readonly TranslationRelease[];
 };
+
+export const systemRoles = [
+  "customer",
+  "translator",
+  "publisher",
+  "reviewer",
+  "moderator",
+  "admin",
+  "super_admin",
+] as const;
+export type SystemRole = (typeof systemRoles)[number];
+
+export const approvalRequestKinds = ["publish", "withdraw", "archive", "restore"] as const;
+export type ApprovalRequestKind = (typeof approvalRequestKinds)[number];
+
+export const approvalRequestStatuses = ["pending", "approved", "rejected", "cancelled"] as const;
+export type ApprovalRequestStatus = (typeof approvalRequestStatuses)[number];
+
+export type ReleaseWorkflowActor = {
+  user_id: string;
+  roles: readonly SystemRole[];
+  assigned_game_ids: readonly string[];
+};
+
+export type ReleaseApprovalRequest = {
+  id: string;
+  release_id: string;
+  game_id: string;
+  kind: ApprovalRequestKind;
+  requested_by: string;
+  status: ApprovalRequestStatus;
+  decided_by?: string;
+  decision_reason?: string;
+  created_at?: string;
+  decided_at?: string;
+};
+
+export type ReleaseWorkflowAction =
+  | "submit_for_review"
+  | "approve"
+  | "reject"
+  | "publish"
+  | "withdraw"
+  | "archive"
+  | "restore";
+
+export type ReleaseWorkflowDecision =
+  | { ok: true; next_status: TranslationReleaseStatus }
+  | { ok: true; requires_approval: true; request_kind: ApprovalRequestKind }
+  | {
+      ok: false;
+      code: "title_scope_denied" | "invalid_state_transition" | "approval_role_required" | "self_approval_denied" | "not_allowed";
+    };
+
+export type ReleaseWorkflowInput = {
+  action: ReleaseWorkflowAction;
+  release: TranslationRelease;
+  actor: ReleaseWorkflowActor;
+};
+
+function hasRole(actor: ReleaseWorkflowActor, role: SystemRole): boolean {
+  return actor.roles.includes(role);
+}
+
+function hasApprovalRole(actor: ReleaseWorkflowActor): boolean {
+  return hasRole(actor, "admin") || hasRole(actor, "super_admin");
+}
+
+function hasTitleScope(actor: ReleaseWorkflowActor, gameId: string): boolean {
+  return hasApprovalRole(actor) || actor.assigned_game_ids.includes(gameId);
+}
+
+function requestedApprovalKind(action: ReleaseWorkflowAction): ApprovalRequestKind | null {
+  if (action === "publish" || action === "withdraw" || action === "archive" || action === "restore") return action;
+  return null;
+}
+
+function matchesRequestedState(action: ReleaseWorkflowAction, status: TranslationReleaseStatus): boolean {
+  if (action === "publish") return status === "approved";
+  if (action === "withdraw") return status === "published";
+  if (action === "archive") return status === "withdrawn";
+  if (action === "restore") return status === "archived";
+  return true;
+}
+
+export function authorizeReleaseAction(input: ReleaseWorkflowInput): ReleaseWorkflowDecision {
+  const { action, actor, release } = input;
+  const isPublisher = hasRole(actor, "publisher") && !hasApprovalRole(actor);
+
+  if (isPublisher) {
+    if (!hasTitleScope(actor, release.game_id)) return { ok: false, code: "title_scope_denied" };
+
+    if (action === "submit_for_review") {
+      if (!["draft", "uploaded", "validating"].includes(release.status)) return { ok: false, code: "invalid_state_transition" };
+      return { ok: true, next_status: "pending_review" };
+    }
+
+    const requestKind = requestedApprovalKind(action);
+    if (requestKind) {
+      if (!matchesRequestedState(action, release.status)) return { ok: false, code: "invalid_state_transition" };
+      return { ok: true, requires_approval: true, request_kind: requestKind };
+    }
+
+    return { ok: false, code: "not_allowed" };
+  }
+
+  if (!hasApprovalRole(actor)) return { ok: false, code: "approval_role_required" };
+  if (["approve", "publish"].includes(action) && actor.user_id === release.created_by) {
+    return { ok: false, code: "self_approval_denied" };
+  }
+
+  const nextStatuses: Partial<Record<ReleaseWorkflowAction, TranslationReleaseStatus>> = {
+    approve: "approved",
+    reject: "rejected",
+    publish: "published",
+    withdraw: "withdrawn",
+    archive: "archived",
+    restore: "approved",
+  };
+  const nextStatus = nextStatuses[action];
+  if (!nextStatus) return { ok: false, code: "not_allowed" };
+  if (action === "approve" || action === "reject") {
+    if (release.status !== "pending_review") return { ok: false, code: "invalid_state_transition" };
+  } else if (!matchesRequestedState(action, release.status)) {
+    return { ok: false, code: "invalid_state_transition" };
+  }
+
+  return { ok: true, next_status: nextStatus };
+}
+
+export function canDecideApprovalRequest(actor: ReleaseWorkflowActor, request: ReleaseApprovalRequest): boolean {
+  return hasApprovalRole(actor) && request.status === "pending" && actor.user_id !== request.requested_by;
+}
 
 export type InstallStrategy = "renpy_memory_provider";
 

@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vitest";
+import {
+  authorizeReleaseAction,
+  canDecideApprovalRequest,
+  type ReleaseApprovalRequest,
+  type TranslationRelease,
+} from "@lumatl/shared-types";
+
+const draftRelease: TranslationRelease = {
+  id: "release-draft",
+  game_id: "game-aurora",
+  engine: "renpy",
+  compatibility: { kind: "exact", game_version: "3" },
+  translation_version: "1.0.0",
+  package_id: "package-draft",
+  tier: "vip",
+  status: "draft",
+  published_at: null,
+  release_sequence: 1,
+  created_by: "publisher-1",
+};
+
+const pendingRelease = { ...draftRelease, status: "pending_review" as const };
+const approvedRelease = { ...draftRelease, status: "approved" as const };
+const publishedRelease = { ...draftRelease, status: "published" as const };
+
+describe("release approval policy", () => {
+  it("allows an assigned publisher to submit a draft for review", () => {
+    expect(authorizeReleaseAction({
+      action: "submit_for_review",
+      release: draftRelease,
+      actor: { user_id: "publisher-1", roles: ["publisher"], assigned_game_ids: ["game-aurora"] },
+    })).toEqual({ ok: true, next_status: "pending_review" });
+  });
+
+  it("rejects an unassigned publisher", () => {
+    expect(authorizeReleaseAction({
+      action: "submit_for_review",
+      release: draftRelease,
+      actor: { user_id: "publisher-2", roles: ["publisher"], assigned_game_ids: [] },
+    })).toEqual({ ok: false, code: "title_scope_denied" });
+  });
+
+  it("does not let a publisher publish or withdraw directly", () => {
+    const actor = { user_id: "publisher-1", roles: ["publisher"] as const, assigned_game_ids: ["game-aurora"] };
+    expect(authorizeReleaseAction({ action: "publish", release: approvedRelease, actor })).toEqual({
+      ok: true,
+      requires_approval: true,
+      request_kind: "publish",
+    });
+    expect(authorizeReleaseAction({ action: "withdraw", release: publishedRelease, actor })).toEqual({
+      ok: true,
+      requires_approval: true,
+      request_kind: "withdraw",
+    });
+  });
+
+  it("allows an admin to approve and publish but not a moderator", () => {
+    expect(authorizeReleaseAction({
+      action: "approve",
+      release: pendingRelease,
+      actor: { user_id: "admin-1", roles: ["admin"], assigned_game_ids: [] },
+    })).toEqual({ ok: true, next_status: "approved" });
+
+    expect(authorizeReleaseAction({
+      action: "publish",
+      release: approvedRelease,
+      actor: { user_id: "moderator-1", roles: ["moderator"], assigned_game_ids: [] },
+    })).toEqual({ ok: false, code: "approval_role_required" });
+  });
+
+  it("prevents an approval requester from approving their own request", () => {
+    const request: ReleaseApprovalRequest = {
+      id: "request-1",
+      release_id: "release-1",
+      game_id: "game-aurora",
+      kind: "publish",
+      requested_by: "publisher-1",
+      status: "pending",
+    };
+
+    expect(canDecideApprovalRequest(
+      { user_id: "publisher-1", roles: ["admin"], assigned_game_ids: [] },
+      request,
+    )).toBe(false);
+  });
+});

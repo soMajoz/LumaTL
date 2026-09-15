@@ -16,6 +16,7 @@ const releases = [
     status: "published" as const,
     published_at: "2026-01-01T00:00:00.000Z",
     release_sequence: 1,
+    created_by: "publisher-1",
   },
   {
     id: "r-3-older",
@@ -28,6 +29,7 @@ const releases = [
     status: "published" as const,
     published_at: "2026-01-15T00:00:00.000Z",
     release_sequence: 2,
+    created_by: "publisher-1",
   },
   {
     id: "r-3-latest",
@@ -40,6 +42,7 @@ const releases = [
     status: "published" as const,
     published_at: "2026-02-01T00:00:00.000Z",
     release_sequence: 3,
+    created_by: "publisher-1",
   },
   {
     id: "r-3-newer-draft",
@@ -52,6 +55,7 @@ const releases = [
     status: "draft" as const,
     published_at: null,
     release_sequence: 4,
+    created_by: "publisher-1",
   },
 ] satisfies TranslationRelease[];
 
