@@ -47,10 +47,24 @@ export type LoginResponse = {
 export type ChatSpaceSummary = { space: ChatSpace; permissions: { can_read: boolean; can_write: boolean; can_moderate: boolean } };
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const response = await fetch(`${apiBase}${path}`, {
+  const requestOptions = {
     ...options,
     headers: { "content-type": "application/json", ...(options.headers ?? {}) },
-  });
+  };
+  let response = await fetch(`${apiBase}${path}`, requestOptions);
+  if (response.status === 401 && path !== "/auth/refresh") {
+    const refreshToken = localStorage.getItem("lumatl.refresh_token");
+    if (refreshToken) {
+      const refreshed = await fetch(`${apiBase}/auth/refresh`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ refresh_token: refreshToken }) });
+      if (refreshed.ok) {
+        const next = await refreshed.json() as { access_token: string };
+        localStorage.setItem("lumatl.access_token", next.access_token);
+        const headers = new Headers(requestOptions.headers);
+        headers.set("authorization", `Bearer ${next.access_token}`);
+        response = await fetch(`${apiBase}${path}`, { ...requestOptions, headers });
+      }
+    }
+  }
   if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? `API ${response.status}`);
   return response.json() as Promise<T>;
 }
@@ -76,6 +90,18 @@ export async function login(input: { email: string; password: string; deviceName
   localStorage.setItem("lumatl.refresh_token", response.refresh_token);
   localStorage.setItem("lumatl.device_id", response.device.id);
   return response;
+}
+
+export async function loadCurrentUser(): Promise<AuthenticatedUser> {
+  const token = localStorage.getItem("lumatl.access_token");
+  if (!token) throw new Error("authentication_required");
+  return request<AuthenticatedUser>("/me", { headers: { authorization: `Bearer ${token}` } });
+}
+
+export function logout(): void {
+  localStorage.removeItem("lumatl.access_token");
+  localStorage.removeItem("lumatl.refresh_token");
+  localStorage.removeItem("lumatl.device_id");
 }
 
 export async function createLaunchSession(input: { gameId: string; gameVersion: string; fingerprint?: string }): Promise<{ session: LaunchSession; provider_session_token: string; release: { id: string }; online_check: { required: boolean; verified: boolean } }> {
