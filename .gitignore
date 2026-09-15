@@ -6,6 +6,7 @@ work/
 .turbo/
 .next/
 coverage/
+*.tsbuildinfo
 *.log
 *.local
 .env

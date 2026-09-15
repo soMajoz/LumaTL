@@ -15,5 +15,12 @@
     "resolveJsonModule": true,
     "jsx": "react-jsx",
     "types": ["node"]
-  }
+  },
+  "include": [
+    "apps/api-server/**/*.ts",
+    "packages/**/*.ts",
+    "tools/**/*.ts",
+    "tests/**/*.ts"
+  ],
+  "exclude": ["node_modules", "dist", "target"]
 }

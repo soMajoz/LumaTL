@@ -78,6 +78,8 @@ GET  /games/:id
 GET  /updates/loader
 ```
 
+The shared domain layer now contains a deterministic release resolver and the demo API exposes `GET /games/:id/translation?version=...`. It selects the newest active published release for the exact detected game version, ignores draft/archived/withdrawn releases and releases above the demo user's tier, and never substitutes a nearby version. Persistent release records, authenticated entitlement checks and device binding are still pending.
+
 The API uses demo data/tokens. Real PostgreSQL, JWT/refresh storage, S3 signed URLs, billing and admin authentication are not connected yet.
 
 The package builder has RSA-SHA256 manifest signing, SHA-256 file hashing and manifest writing. Full encrypted archive delivery, key management and S3 upload are not implemented yet.
@@ -122,16 +124,17 @@ pnpm --filter @lumatl/desktop-loader tauri:build
 
 ## Next priorities
 
-1. Replace localhost HTTP bridge with a real Windows named pipe.
-2. Implement encrypted translation payload delivery without writing decrypted files into the game folder.
-3. Add a real Ren'Py fixture and end-to-end launch with translation.
-4. Add PostgreSQL schema/migrations for users, games, versions, packages, subscriptions, devices and install history.
-5. Add JWT access/refresh, password hashing, device binding and admin roles.
-6. Add S3-compatible storage and short-lived signed URLs.
-7. Add billing abstraction and webhook handling.
-8. Complete admin creation/upload/publish flow.
-9. Add rollback journal and crash-safe provider lifecycle.
-10. Run visual QA at desktop 1366x768/1920x1080 and mobile widths.
+1. Add PostgreSQL schema/migrations for users, games, versions, releases, packages, subscriptions, devices and install history.
+2. Add JWT access/refresh, password hashing, device binding, entitlement checks and admin/publisher approval scopes.
+3. Add platform-aware game discovery and verified installation registration in the launcher.
+4. Replace localhost HTTP bridge with a real Windows named pipe.
+5. Implement encrypted translation payload delivery without writing decrypted files into the game folder.
+6. Add a real Ren'Py fixture and end-to-end launch with translation.
+7. Add S3-compatible storage and short-lived signed URLs.
+8. Add billing abstraction and webhook handling.
+9. Complete admin creation/upload/publish/archive/restore flow.
+10. Add rollback journal, chat/bug-report workflows and crash-safe provider lifecycle.
+11. Run visual QA at desktop 1366x768/1920x1080 and mobile widths.
 
 ## Prompt for the next chat
 

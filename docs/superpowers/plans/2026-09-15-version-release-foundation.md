@@ -262,6 +262,7 @@ git commit -m "feat: expose version-aware demo release selection"
 **Files:**
 - Modify: `README.md`
 - Modify: `CONTEXT_HANDOFF.md`
+- Modify: `tsconfig.base.json`
 
 **Interfaces:**
 - Consumes: the shared resolver and demo API endpoint from Tasks 1–2.
@@ -281,7 +282,11 @@ Explain that the response contains the newest `published` release compatible wit
 
 Record that exact version resolution is implemented in shared types and exposed by the demo API, while database persistence, authenticated entitlement checks, and runtime payload delivery remain later phases.
 
-- [ ] **Step 3: Run final verification**
+- [ ] **Step 3: Keep workspace typechecking scoped to the correct project boundaries**
+
+The root `tsconfig.base.json` must include shared packages, tools, API TypeScript, and tests, but not Next.js application JSX. The Next.js apps own their `tsconfig.json` and are checked independently by their build/typecheck commands. This prevents root TypeScript resolution from looking for React runtime packages in the workspace root instead of each app's dependency boundary.
+
+- [ ] **Step 4: Run final verification**
 
 Run:
 
@@ -294,10 +299,10 @@ git status --short --branch
 
 Expected result: 0 test failures, 0 type errors, no whitespace errors, and only the intended feature-branch commits in the worktree.
 
-- [ ] **Step 4: Commit the documentation update**
+- [ ] **Step 5: Commit the documentation and typecheck boundary update**
 
 ```powershell
-git add README.md CONTEXT_HANDOFF.md
+git add README.md CONTEXT_HANDOFF.md tsconfig.base.json
 git commit -m "docs: record version-aware release foundation"
 ```
 
