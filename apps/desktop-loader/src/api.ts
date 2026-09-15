@@ -1,0 +1,138 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  AuthenticatedUser,
+  BugReport,
+  ChatSpace,
+  DeviceRecord,
+  GameCategory,
+  GameSource,
+  GameSummary,
+  LaunchSession,
+  SubscriptionTier,
+} from "@lumatl/shared-types";
+
+const apiBase = (import.meta.env.VITE_LUMATL_API_URL as string | undefined) ?? "http://127.0.0.1:4317";
+
+export type TaxonomyResponse = {
+  categories: GameCategory[];
+  filters: { tiers: SubscriptionTier[]; genres: string[] };
+};
+
+export type NativeCandidate = {
+  path: string;
+  source: string;
+  label: string;
+  confidence: "high" | "medium";
+  detected_version: string | null;
+  fingerprint: string | null;
+};
+
+export type NativeVerification = {
+  accepted: boolean;
+  path: string;
+  reasons: string[];
+  detected_version: string | null;
+  fingerprint: string | null;
+  executables: string[];
+};
+
+export type LoginResponse = {
+  access_token: string;
+  refresh_token: string;
+  expires_in: number;
+  user: AuthenticatedUser;
+  device: DeviceRecord;
+};
+
+export type ChatSpaceSummary = { space: ChatSpace; permissions: { can_read: boolean; can_write: boolean; can_moderate: boolean } };
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const response = await fetch(`${apiBase}${path}`, {
+    ...options,
+    headers: { "content-type": "application/json", ...(options.headers ?? {}) },
+  });
+  if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? `API ${response.status}`);
+  return response.json() as Promise<T>;
+}
+
+export async function loadCatalog(): Promise<GameSummary[]> {
+  return (await request<{ games: GameSummary[] }>("/catalog")).games;
+}
+
+export async function loadTaxonomy(): Promise<TaxonomyResponse> {
+  return request<TaxonomyResponse>("/catalog/taxonomy");
+}
+
+export async function loadSources(gameId: string): Promise<GameSource[]> {
+  return (await request<{ sources: GameSource[] }>(`/games/${encodeURIComponent(gameId)}/sources`)).sources;
+}
+
+export async function login(input: { email: string; password: string; deviceName: string; deviceFingerprint: string }): Promise<LoginResponse> {
+  const response = await request<LoginResponse>("/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email: input.email, password: input.password, device_name: input.deviceName, device_fingerprint: input.deviceFingerprint }),
+  });
+  localStorage.setItem("lumatl.access_token", response.access_token);
+  localStorage.setItem("lumatl.refresh_token", response.refresh_token);
+  localStorage.setItem("lumatl.device_id", response.device.id);
+  return response;
+}
+
+export async function createLaunchSession(input: { gameId: string; gameVersion: string; fingerprint?: string }): Promise<{ session: LaunchSession; release: { id: string }; online_check: { required: boolean; verified: boolean } }> {
+  const token = localStorage.getItem("lumatl.access_token");
+  const deviceId = localStorage.getItem("lumatl.device_id");
+  if (!token || !deviceId) throw new Error("authentication_required");
+  return request("/launch-sessions", {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}` },
+    body: JSON.stringify({ game_id: input.gameId, game_version: input.gameVersion, fingerprint: input.fingerprint, device_id: deviceId }),
+  });
+}
+
+export async function submitBugReport(input: { gameId: string; gameVersion: string; releaseId?: string; title: string; description: string; diagnosticConsent: boolean }): Promise<BugReport> {
+  const token = localStorage.getItem("lumatl.access_token");
+  if (!token) throw new Error("authentication_required");
+  return (await request<{ report: BugReport }>("/bug-reports", {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}` },
+    body: JSON.stringify({
+      game_id: input.gameId,
+      game_version: input.gameVersion,
+      release_id: input.releaseId,
+      title: input.title,
+      description: input.description,
+      diagnostic_consent: input.diagnosticConsent,
+    }),
+  })).report;
+}
+
+export async function loadChatSpaces(): Promise<ChatSpaceSummary[]> {
+  const token = localStorage.getItem("lumatl.access_token");
+  if (!token) return [];
+  return (await request<{ spaces: ChatSpaceSummary[] }>("/chat/spaces", { headers: { authorization: `Bearer ${token}` } })).spaces;
+}
+
+export async function discoverGameCandidates(): Promise<NativeCandidate[]> {
+  try {
+    return invoke<NativeCandidate[]>("discover_game_candidates");
+  } catch {
+    return [];
+  }
+}
+
+export async function verifyGameFolder(path: string, expectedVersion?: string): Promise<NativeVerification> {
+  return invoke<NativeVerification>("verify_game_folder", { path, expectedVersion });
+}
+
+export async function getDeviceFingerprint(): Promise<string> {
+  try {
+    return await invoke<string>("device_fingerprint");
+  } catch {
+    const key = "lumatl.web_device_fingerprint";
+    const existing = localStorage.getItem(key);
+    if (existing) return existing;
+    const created = `web-device-${crypto.randomUUID()}`;
+    localStorage.setItem(key, created);
+    return created;
+  }
+}
