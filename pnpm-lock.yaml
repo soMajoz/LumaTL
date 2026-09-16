@@ -51,6 +51,9 @@ importers:
       '@fastify/cors':
         specifier: ^10.0.1
         version: 10.1.0
+      '@lumatl/shared-types':
+        specifier: workspace:*
+        version: link:../../packages/shared-types
       fastify:
         specifier: ^5.2.1
         version: 5.12.4
@@ -138,6 +141,8 @@ importers:
       '@lumatl/renpy-adapter':
         specifier: workspace:*
         version: link:../../packages/renpy-adapter
+
+  tools/staging-smoke: {}
 
 packages:
 

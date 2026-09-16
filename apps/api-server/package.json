@@ -6,9 +6,11 @@
   "scripts": {
     "dev": "tsx src/server.ts",
     "build": "tsc -p tsconfig.json",
+    "start": "node dist/apps/api-server/src/server.js",
     "db:bootstrap": "tsx src/db/bootstrap-cli.ts"
   },
   "dependencies": {
+    "@lumatl/shared-types": "workspace:*",
     "@aws-sdk/client-kms": "^3.1133.0",
     "@aws-sdk/client-s3": "^3.1133.0",
     "@fastify/cors": "^10.0.1",

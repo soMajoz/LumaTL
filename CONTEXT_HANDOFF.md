@@ -100,6 +100,8 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 - Encrypted artifact upload form.
 - `tools/package-builder` CLI that creates exact-version encrypted/signed package outputs from a translation JSON table.
 - `tools/staging-smoke` explicit-environment live API smoke runner for staging PostgreSQL/S3 deployments.
+- `docker-compose.staging.yml` reproducible PostgreSQL/MinIO/API staging stack.
+- `docs/operations/staging.env.example` untracked staging variable template.
 - Partner creation, role management, role-specific title scope management.
 - Title identity-rule editor.
 - Super-admin archive purge action.
@@ -168,8 +170,8 @@ POST /chat/threads/:id/messages
 
 Latest local verification:
 
-- `pnpm test`: 32 test files, 110 tests passed.
-- Current post-checkpoint target after package publishing, scoped staff workspace, adapter negotiation, and fingerprint unification: 32 test files, 110 tests passed.
+- `pnpm test`: 32 test files, 112 tests passed.
+- Current post-checkpoint target after package publishing, scoped staff workspace, adapter negotiation, fingerprint unification, upload hardening, and staging/runtime packaging: 32 test files, 112 tests passed.
 - `pnpm typecheck`: passed.
 - `pnpm build`: API, admin panel, website, desktop, package-builder, and Ren'Py inspector passed.
 - `cargo fmt --manifest-path apps/desktop-loader/src-tauri/Cargo.toml -- --check`: passed.
@@ -180,6 +182,10 @@ Latest local verification:
 The repository has a Windows CI workflow at `.github/workflows/quality.yml`.
 
 The staging smoke runner compiles as part of the workspace build and intentionally refuses to run without explicit `LUMATL_STAGING_*` variables.
+
+The staging Compose stack is an infrastructure artifact only; it has not been executed in this environment because Docker and live database tools are unavailable.
+
+Compiled API process smoke was executed locally after the runtime package and migration-path fixes: `node apps/api-server/dist/apps/api-server/src/server.js` answered `/health` and `/ready` on a development port. This is not production PostgreSQL readiness evidence.
 
 ## Remaining production gates
 

@@ -1,0 +1,14 @@
+.git
+.worktrees
+node_modules
+**/node_modules
+dist
+**/dist
+target
+**/target
+work
+data
+coverage
+*.log
+*.msi
+*.exe

@@ -36,6 +36,12 @@ describe("PostgreSQL migration runner", () => {
     expect(fake.queries).toContain("COMMIT");
   });
 
+  it("reads a real migration through the default source or compiled-path fallback", async () => {
+    const fake = fakeClient();
+    await applyMigrations(fake.client, apiMigrations.slice(0, 1));
+    expect(fake.queries.some((query) => query.includes("CREATE TABLE IF NOT EXISTS users"))).toBe(true);
+  });
+
   it("fails closed when an applied migration changes", async () => {
     const fake = fakeClient();
     await applyMigrations(fake.client, apiMigrations.slice(0, 1), () => "CREATE TABLE demo (id TEXT);");

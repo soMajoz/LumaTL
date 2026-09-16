@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ApiMigration } from "./migrations.js";
@@ -19,8 +19,17 @@ export type MigrationClient = {
 export type MigrationReader = (migration: ApiMigration) => string;
 
 const defaultMigrationReader: MigrationReader = (migration) => {
-  const migrationsDirectory = join(dirname(fileURLToPath(import.meta.url)), "../../migrations");
-  return readFileSync(join(migrationsDirectory, migration.file.replace(/^migrations[\\/]/, "")), "utf8");
+  const migrationName = migration.file.replace(/^migrations[\\/]/, "");
+  const moduleDirectory = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    process.env.LUMATL_MIGRATIONS_DIR,
+    join(moduleDirectory, "../../migrations"),
+    join(moduleDirectory, "../../../../migrations"),
+    join(process.cwd(), "apps", "api-server", "migrations"),
+  ].filter((value): value is string => Boolean(value));
+  const migrationsDirectory = candidates.find((directory) => existsSync(join(directory, migrationName)));
+  if (!migrationsDirectory) throw new Error(`migration file not found: ${migrationName}`);
+  return readFileSync(join(migrationsDirectory, migrationName), "utf8");
 };
 
 export async function applyMigrations(

@@ -79,13 +79,17 @@ export function createSource(
 export function setSourceStatus(store: SupportStore, sourceId: string, status: GameSourceStatus, now = Date.now()): GameSource | null {
   const source = store.sources.get(sourceId);
   if (!source) return null;
-  const updated = {
+  const updated = withSourceStatus(source, status, now);
+  store.sources.set(sourceId, updated);
+  return updated;
+}
+
+export function withSourceStatus(source: GameSource, status: GameSourceStatus, now = Date.now()): GameSource {
+  return {
     ...source,
     status,
     verified_at: status === "approved" ? new Date(now).toISOString() : source.verified_at,
   };
-  store.sources.set(sourceId, updated);
-  return updated;
 }
 
 export function addBugReport(

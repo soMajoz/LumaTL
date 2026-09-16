@@ -194,3 +194,7 @@ The script intentionally fails when any required environment variable is missing
 - restore the database and artifact object version, then repeat login and launch checks.
 
 The repository test suite does not replace this live staging checklist. The current development environment may not contain Docker, `psql`, or a running PostgreSQL/S3 service.
+
+`docker-compose.staging.yml` provisions PostgreSQL, MinIO, bucket bootstrap, and the API container with `LUMATL_HOST=0.0.0.0`. Keep the Compose variable file untracked; it contains staging secrets.
+
+Copy `docs/operations/staging.env.example` to `.env.staging`, replace every placeholder, and keep the resulting file outside Git.

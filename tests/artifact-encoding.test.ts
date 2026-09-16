@@ -7,6 +7,7 @@ describe("artifact upload encoding limits", () => {
     expect(decodeBase64UrlStrict(encoded)).toEqual(Buffer.from("ciphertext"));
     expect(decodeBase64UrlStrict(`${encoded}=`)).toBeNull();
     expect(decodeBase64UrlStrict(`${encoded}!`)).toBeNull();
+    expect(decodeBase64UrlStrict(42 as unknown as string)).toBeNull();
   });
 
   it("enforces the decoded byte limit", () => {

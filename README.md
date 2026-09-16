@@ -113,6 +113,12 @@ The requirement-by-requirement evidence matrix is in [`docs/operations/requireme
 
 The live staging smoke runner is `@lumatl/staging-smoke`. Set `LUMATL_STAGING_API_URL`, `LUMATL_STAGING_EMAIL`, `LUMATL_STAGING_PASSWORD`, `LUMATL_STAGING_GAME_ID`, and `LUMATL_STAGING_GAME_VERSION`, then run `pnpm --filter @lumatl/staging-smoke build` followed by `pnpm --filter @lumatl/staging-smoke smoke`.
 
+`docker-compose.staging.yml` provisions PostgreSQL, MinIO, bucket bootstrap, and the API container for a reproducible staging environment. Provide its required variables through a local untracked `.env.staging` file and run `docker compose --env-file .env.staging -f docker-compose.staging.yml up --build`.
+
+The API production image builds the shared-types package before starting, listens on `LUMATL_HOST` (the Compose profile uses `0.0.0.0`), applies migrations on startup, and keeps the required secrets in environment/secret-manager configuration rather than in the image.
+
+Copy `docs/operations/staging.env.example` to `.env.staging` and replace every placeholder before starting Compose.
+
 Publishers can prepare a version-specific encrypted package with the package builder:
 
 ```powershell

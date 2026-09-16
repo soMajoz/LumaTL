@@ -19,7 +19,7 @@ import {
   revokeRefreshToken,
   rotateProviderSessionToken,
 } from "./auth.js";
-import { addNotifications, createBugReport, createSource, createSupportStore, setSourceStatus, validateSourceUrl } from "./support.js";
+import { addNotifications, createBugReport, createSource, createSupportStore, withSourceStatus, validateSourceUrl } from "./support.js";
 import {
   authorizeReleaseAction,
   canDecideApprovalRequest,
@@ -767,7 +767,9 @@ app.post("/releases/:id/artifact", async (request, reply) => {
   if (await artifactRepository.get(release.package_id)) return reply.code(409).send({ error: "artifact_already_exists" });
   const body = (request.body ?? {}) as Partial<{ manifest: TranslationRelease["compatibility"] & Record<string, unknown>; ciphertext_base64: string; data_key_base64: string }>;
   const manifest = body.manifest as Parameters<typeof validateUploadedArtifact>[0]["manifest"] | undefined;
-  if (!manifest || !body.ciphertext_base64 || !body.data_key_base64) return reply.code(400).send({ error: "manifest, ciphertext_base64 and data_key_base64 are required" });
+  if (!manifest || typeof body.ciphertext_base64 !== "string" || typeof body.data_key_base64 !== "string" || !body.ciphertext_base64 || !body.data_key_base64) {
+    return reply.code(400).send({ error: "manifest, ciphertext_base64 and data_key_base64 are required" });
+  }
   const manifestErrors = validateManifest(manifest);
   if (manifestErrors.length) return reply.code(400).send({ error: "invalid_manifest", details: manifestErrors });
   const configuredPublicKey = process.env.LUMATL_MANIFEST_PUBLIC_KEY;
@@ -932,9 +934,14 @@ app.patch("/sources/:id/status", async (request, reply) => {
   if (!auth.user.roles.includes("admin") && !auth.user.roles.includes("super_admin")) return reply.code(403).send({ error: "approval_role_required" });
   const status = (request.body as { status?: string } | undefined)?.status;
   if (!status || !gameSourceStatuses.includes(status as (typeof gameSourceStatuses)[number])) return reply.code(400).send({ error: "invalid_source_status" });
-  const source = setSourceStatus(supportStore, (request.params as { id: string }).id, status as (typeof gameSourceStatuses)[number]);
-  if (!source) return reply.code(404).send({ error: "source_not_found" });
-  if (persistencePool) await updateSourceStatus(persistencePool, source);
+  const sourceId = (request.params as { id: string }).id;
+  const currentSource = supportStore.sources.get(sourceId);
+  if (!currentSource) return reply.code(404).send({ error: "source_not_found" });
+  const source = withSourceStatus(currentSource, status as (typeof gameSourceStatuses)[number]);
+  if (persistencePool) {
+    await updateSourceStatus(persistencePool, source);
+  }
+  supportStore.sources.set(source.id, source);
   return { source };
 });
 app.post("/bug-reports", async (request, reply) => {
@@ -1029,8 +1036,8 @@ app.post("/chat/threads", async (request, reply) => {
   if (body.game_id && !catalogStore.games.has(body.game_id)) return reply.code(404).send({ error: "game not found" });
   const thread: ChatThread = { id: `thread-${randomUUID()}`, space: body.space as ChatThread["space"], visibility: body.visibility as ChatThread["visibility"], owner_user_id: auth.user.id, game_id: body.game_id };
   if (!chatPermissions(actorFor(auth), thread.space, thread).can_write) return reply.code(403).send({ error: "chat_write_denied" });
-  supportStore.chatThreads.set(thread.id, thread);
   if (persistencePool) await insertChatThread(persistencePool, thread);
+  supportStore.chatThreads.set(thread.id, thread);
   return reply.code(201).send({ thread });
 });
 app.get("/chat/threads/:id/messages", async (request, reply) => {
@@ -1050,9 +1057,9 @@ app.post("/chat/threads/:id/messages", async (request, reply) => {
   const body = (request.body ?? {}) as Partial<{ body: string }>;
   if (!body.body?.trim()) return reply.code(400).send({ error: "message_body_is_required" });
   const message: ChatMessage = { id: `message-${randomUUID()}`, thread_id: thread.id, author_user_id: auth.user.id, body: body.body.trim(), created_at: new Date().toISOString() };
+  if (persistencePool) await insertChatMessage(persistencePool, message);
   const existing = supportStore.chatMessages.get(thread.id) ?? [];
   supportStore.chatMessages.set(thread.id, [...existing, message]);
-  if (persistencePool) await insertChatMessage(persistencePool, message);
   return reply.code(201).send({ message });
 });
 app.get("/games/:id", async (request) => ({
@@ -1229,7 +1236,7 @@ if (process.env.NODE_ENV !== "test") {
 }
 
 if (process.env.NODE_ENV !== "test") {
-  await app.listen({ port: Number(process.env.PORT ?? 4317), host: "127.0.0.1" });
+  await app.listen({ port: Number(process.env.PORT ?? 4317), host: process.env.LUMATL_HOST ?? "127.0.0.1" });
 }
 
 export { app };

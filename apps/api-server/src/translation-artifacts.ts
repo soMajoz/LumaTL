@@ -17,7 +17,7 @@ export type TranslationArtifactRepository = {
 };
 
 export function decodeBase64UrlStrict(value: string, maxBytes?: number): Buffer | null {
-  if (!value || value.includes("=") || !/^[A-Za-z0-9_-]+$/.test(value)) return null;
+  if (typeof value !== "string" || !value || value.includes("=") || !/^[A-Za-z0-9_-]+$/.test(value)) return null;
   const decoded = Buffer.from(value, "base64url");
   if (decoded.length === 0 || decoded.toString("base64url") !== value) return null;
   if (maxBytes !== undefined && decoded.length > maxBytes) return null;

@@ -33,6 +33,16 @@ describe("support repository", () => {
     expect(writes).toEqual(expect.arrayContaining([expect.stringContaining("INSERT INTO game_sources"), expect.stringContaining("INSERT INTO notifications"), expect.stringContaining("INSERT INTO chat_threads"), expect.stringContaining("INSERT INTO chat_messages")]));
   });
 
+  it("does not pretend to persist chat mutations when the database write fails", async () => {
+    const client: SupportRepositoryClient = {
+      async query(text) {
+        if (text.includes("chat_threads")) throw new Error("chat write failed");
+        return { rows: [] };
+      },
+    };
+    await expect(insertChatThread(client, { id: "thread-fail", space: "users", visibility: "public", game_id: "game-1" })).rejects.toThrow("chat write failed");
+  });
+
   it("moves pending outbox notifications to sent notifications idempotently", async () => {
     const queries: string[] = [];
     const client: SupportRepositoryClient = {

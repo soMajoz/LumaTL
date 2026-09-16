@@ -27,6 +27,7 @@ This matrix distinguishes repository evidence from checks that require external 
 | Rate limiting/readiness/housekeeping | migration 012, persistent limiter, `/ready`, tests | Verified in repository |
 | Reproducible encrypted package publishing | package-builder API/CLI, exact-version command, CLI tests | Verified in repository |
 | Backup/restore and PostgreSQL/S3/KMS behavior | production runbook and staging-smoke tool | Requires live staging |
+| Compiled API container/runtime entrypoint | API Dockerfile, shared-types JavaScript build, migration directory configuration, local compiled process smoke, staging Compose | Repository/local process verified; container/staging execution still required |
 | Authenticode installer and clean Windows update install | native verification code and release runbook | Requires signed release + Windows VM |
 | Real Ren'Py process/heartbeat/crash QA | fixture and native lifecycle code | Requires Windows game-process staging |
 | Monitoring/alerting and visual/accessibility QA | operational runbook/CI foundation | Requires deployment QA |
