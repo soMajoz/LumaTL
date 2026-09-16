@@ -65,6 +65,7 @@ import {
   loadPublishedReleases,
   insertReleaseArchive,
   purgeReleaseArchive,
+  purgeReleaseArchiveWithAudit,
   updateApprovalRequest,
   updateReleaseStatus,
 } from "./db/release-repository.js";
@@ -233,7 +234,7 @@ function actorFor(auth: NonNullable<ReturnType<typeof authenticatedRequest>>): R
 
 function staffAssignments() {
   return [...authStore.users.values()].flatMap((user) => {
-    if (user.title_scopes?.length) {
+    if (user.title_scopes !== undefined) {
       return user.title_scopes
         .filter((scope) => user.roles.includes(scope.role))
         .map((scope) => ({
@@ -256,7 +257,7 @@ function hasActiveTitleScope(
   role: import("@lumatl/shared-types").StaffTitleRole,
 ): boolean {
   if (!user.roles.includes(role)) return false;
-  return user.title_scopes?.length
+  return user.title_scopes !== undefined
     ? user.title_scopes.some((scope) => scope.game_id === gameId && scope.role === role)
     : user.assigned_game_ids.includes(gameId);
 }
@@ -865,8 +866,18 @@ app.post("/release-archives/:id/purge", async (request, reply) => {
   } catch (error) {
     return reply.code(409).send({ error: "artifact_purge_failed", reason: error instanceof Error ? error.message : "unknown" });
   }
-  if (persistencePool) await purgeReleaseArchive(persistencePool, archive.id, auth.user.id, purgedAt);
-  await recordAudit(auth.user.id, "release_archive_purged", "translation_release_archive", archive.id, { release_id: archive.release_id, reason });
+  if (persistencePool) {
+    await purgeReleaseArchiveWithAudit(persistencePool, archive.id, purgedAt, {
+      id: `audit-${randomUUID()}`,
+      actor_id: auth.user.id,
+      event_type: "release_archive_purged",
+      target_type: "translation_release_archive",
+      target_id: archive.id,
+      details: { release_id: archive.release_id, reason },
+    });
+  } else {
+    await recordAudit(auth.user.id, "release_archive_purged", "translation_release_archive", archive.id, { release_id: archive.release_id, reason });
+  }
   archiveStore.delete(archive.id);
   return { archive: updated };
 });
@@ -1186,6 +1197,7 @@ app.post("/launch-sessions/:id/events", async (request, reply) => {
       const updated = authStore.launchSessions.get(session.id);
       if (updated) await updateLaunchSession(persistencePool, updated);
     }
+    if (closed) await recordLaunchJournal(session.id, auth.user.id, "session_closed", { closed_by: stage });
   }
   return { ok: true };
 });

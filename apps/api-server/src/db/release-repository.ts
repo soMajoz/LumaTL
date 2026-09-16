@@ -1,4 +1,5 @@
 import type { EngineId, ReleaseApprovalRequest, TranslationRelease, TranslationReleaseArchive } from "@lumatl/shared-types";
+import { insertAuditEvent, type AuditEventInput } from "./audit-repository.js";
 import { withTransaction, type TransactionClient } from "./transaction.js";
 
 export type ReleaseRepositoryClient = TransactionClient;
@@ -115,6 +116,22 @@ export async function purgeReleaseArchive(
       WHERE id = $1 AND purged_at IS NULL`,
     [archiveId],
   );
+}
+
+export async function purgeReleaseArchiveWithAudit(
+  client: ReleaseRepositoryClient,
+  archiveId: string,
+  purgedAt: string,
+  audit: AuditEventInput,
+): Promise<void> {
+  await withTransaction(client, async (runner) => {
+    await runner.query(
+      `DELETE FROM translation_release_archive
+        WHERE id = $1 AND purged_at IS NULL`,
+      [archiveId],
+    );
+    await insertAuditEvent(runner, audit);
+  });
 }
 
 export async function loadApprovalRequests(client: ReleaseRepositoryClient): Promise<ReleaseApprovalRequest[]> {

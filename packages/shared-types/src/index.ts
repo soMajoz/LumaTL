@@ -336,7 +336,7 @@ function isTitleStaff(actor: ReleaseWorkflowActor): boolean {
 }
 
 function hasAnyTitleScope(actor: ReleaseWorkflowActor, gameId: string): boolean {
-  return actor.title_scopes?.length
+  return actor.title_scopes !== undefined
     ? actor.title_scopes.some((scope) => scope.game_id === gameId && actor.roles.includes(scope.role))
     : actor.assigned_game_ids.includes(gameId);
 }
@@ -400,7 +400,7 @@ function hasApprovalRole(actor: ReleaseWorkflowActor): boolean {
 
 function hasTitleScope(actor: ReleaseWorkflowActor, gameId: string, requiredRole?: StaffTitleRole): boolean {
   if (hasApprovalRole(actor)) return true;
-  if (actor.title_scopes?.length) {
+  if (actor.title_scopes !== undefined) {
     return actor.title_scopes.some((scope) => scope.game_id === gameId && (!requiredRole || scope.role === requiredRole));
   }
   return actor.assigned_game_ids.includes(gameId);
