@@ -14,6 +14,15 @@ export type SubscriptionEvent = {
   ends_at?: string;
 };
 
+export type LoaderUpdateManifest = {
+  channel: "stable" | "beta";
+  version: string;
+  min_supported_version: string;
+  download_url: string;
+  sha256: string;
+  signature: string;
+};
+
 export const deviceStatuses = ["active", "revoked"] as const;
 export type DeviceStatus = (typeof deviceStatuses)[number];
 
@@ -150,6 +159,7 @@ export type AuthenticatedUser = {
   email: string;
   subscription_tier: SubscriptionTier;
   subscription_status: SubscriptionStatus;
+  subscription_ends_at?: string;
   roles: readonly SystemRole[];
   assigned_game_ids: readonly string[];
 };
@@ -444,6 +454,11 @@ export type EngineAdapterDescriptor = {
   status: "active" | "deprecated";
 };
 
+export type GameIdentityRules = {
+  executable_names?: string[];
+  required_files?: string[];
+};
+
 export type TranslationFile = {
   path: string;
   sha256: string;
@@ -465,6 +480,12 @@ export type TranslationKeyEnvelope = {
   ciphertext_base64: string;
 };
 
+export type KmsKeyEnvelope = {
+  algorithm: "aws-kms";
+  key_id: string;
+  ciphertext_base64: string;
+};
+
 export type ProviderArtifactGrant = {
   ciphertext_base64: string;
   key_base64: string;
@@ -482,7 +503,7 @@ export type TranslationPackageManifest = {
   install_strategy: InstallStrategy;
   files: TranslationFile[];
   payload: TranslationPayload;
-  key_envelope?: TranslationKeyEnvelope;
+  key_envelope?: TranslationKeyEnvelope | KmsKeyEnvelope;
   signature: string;
 };
 
@@ -493,6 +514,7 @@ export type GameSummary = {
   engine: EngineId;
   adapter_id?: string;
   adapter_available?: boolean;
+  identity_rules?: GameIdentityRules;
   genres: string[];
   cover_url: string;
   subscription_tier: SubscriptionTier;

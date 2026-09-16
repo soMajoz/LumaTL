@@ -1,5 +1,6 @@
+import { DecryptCommand, EncryptCommand, KMSClient } from "@aws-sdk/client-kms";
 import { GetObjectCommand, PutObjectCommand, S3Client, type PutObjectCommandInput } from "@aws-sdk/client-s3";
-import type { TranslationPackageManifest } from "@lumatl/shared-types";
+import type { KmsKeyEnvelope, TranslationKeyEnvelope, TranslationPackageManifest } from "@lumatl/shared-types";
 import { unwrapDataKey, wrapDataKey } from "../../../tools/package-builder/src/index.js";
 import type { StoredTranslationArtifact, TranslationArtifactRepository } from "./translation-artifacts.js";
 
@@ -15,20 +16,56 @@ type PersistedS3Artifact = {
   package_id: string;
   manifest: TranslationPackageManifest;
   ciphertext_base64: string;
-  key_envelope: TranslationPackageManifest["key_envelope"];
+  key_envelope: TranslationKeyEnvelope | KmsKeyEnvelope;
 };
 
 export type S3ArtifactRepositoryOptions = {
   client: S3ArtifactClient;
   bucket: string;
   prefix: string;
-  masterKey: Buffer;
+  masterKey?: Buffer;
   serverSideEncryption?: "AES256" | "aws:kms";
   kmsKeyId?: string;
+  kmsClient?: S3ArtifactClient;
 };
 
 export class S3ArtifactRepository implements TranslationArtifactRepository {
   constructor(private readonly options: S3ArtifactRepositoryOptions) {}
+
+  private async wrapKey(packageId: string, dataKey: Buffer): Promise<TranslationKeyEnvelope | KmsKeyEnvelope> {
+    if (this.options.kmsKeyId && this.options.kmsClient) {
+      const response = await this.options.kmsClient.send(new EncryptCommand({
+        KeyId: this.options.kmsKeyId,
+        Plaintext: dataKey,
+        EncryptionContext: { package_id: packageId },
+      }));
+      const blob = (response as { CiphertextBlob?: Uint8Array }).CiphertextBlob;
+      if (!blob) throw new Error("KMS did not return a ciphertext blob");
+      return {
+        algorithm: "aws-kms",
+        key_id: this.options.kmsKeyId,
+        ciphertext_base64: Buffer.from(blob).toString("base64url"),
+      };
+    }
+    if (!this.options.masterKey) throw new Error("artifact master key is required when KMS is not configured");
+    return wrapDataKey(dataKey, this.options.masterKey);
+  }
+
+  private async unwrapKey(packageId: string, envelope: TranslationKeyEnvelope | KmsKeyEnvelope): Promise<Buffer> {
+    if (envelope.algorithm === "aws-kms") {
+      if (!this.options.kmsClient) throw new Error("KMS client is required for an aws-kms envelope");
+      const response = await this.options.kmsClient.send(new DecryptCommand({
+        KeyId: envelope.key_id,
+        CiphertextBlob: Buffer.from(envelope.ciphertext_base64, "base64url"),
+        EncryptionContext: { package_id: packageId },
+      }));
+      const blob = (response as { Plaintext?: Uint8Array }).Plaintext;
+      if (!blob) throw new Error("KMS did not return a plaintext key");
+      return Buffer.from(blob);
+    }
+    if (!this.options.masterKey) throw new Error("artifact master key is required for an AES envelope");
+    return unwrapDataKey(envelope, this.options.masterKey);
+  }
 
   private objectKey(packageId: string): string {
     if (!/^[a-zA-Z0-9._-]+$/.test(packageId)) throw new Error("invalid package id");
@@ -49,7 +86,7 @@ export class S3ArtifactRepository implements TranslationArtifactRepository {
         package_id: persisted.package_id,
         manifest: persisted.manifest,
         ciphertext: Buffer.from(persisted.ciphertext_base64, "base64url"),
-        data_key: unwrapDataKey(persisted.key_envelope, this.options.masterKey),
+        data_key: await this.unwrapKey(packageId, persisted.key_envelope),
       };
     } catch (error) {
       const status = (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
@@ -63,7 +100,7 @@ export class S3ArtifactRepository implements TranslationArtifactRepository {
       package_id: input.package_id,
       manifest: input.manifest,
       ciphertext_base64: input.ciphertext.toString("base64url"),
-      key_envelope: wrapDataKey(input.data_key, this.options.masterKey),
+      key_envelope: await this.wrapKey(input.package_id, input.data_key),
     };
     const commandInput: PutObjectCommandInput = {
       Bucket: this.options.bucket,
@@ -97,12 +134,16 @@ export function createS3ArtifactRepositoryFromEnv(): S3ArtifactRepository | null
     forcePathStyle: process.env.LUMATL_S3_FORCE_PATH_STYLE === "true",
   });
   const serverSideEncryption = process.env.LUMATL_S3_SSE === "aws:kms" ? "aws:kms" : "AES256";
+  const kmsClient = process.env.LUMATL_S3_KMS_KEY_ID
+    ? new KMSClient({ region: process.env.LUMATL_S3_REGION ?? "us-east-1" })
+    : undefined;
   return new S3ArtifactRepository({
     client,
     bucket,
     prefix: process.env.LUMATL_S3_PREFIX ?? "lumatl-artifacts",
-    masterKey: decodeMasterKey(process.env.LUMATL_ARTIFACT_MASTER_KEY),
+    masterKey: process.env.LUMATL_S3_KMS_KEY_ID ? undefined : decodeMasterKey(process.env.LUMATL_ARTIFACT_MASTER_KEY),
     serverSideEncryption,
     kmsKeyId: process.env.LUMATL_S3_KMS_KEY_ID,
+    kmsClient,
   });
 }

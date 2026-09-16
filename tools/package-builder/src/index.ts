@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, createSign, createVerify, randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import type { TranslationKeyEnvelope, TranslationPackageManifest, TranslationPayload } from "@lumatl/shared-types";
+import type { LoaderUpdateManifest, TranslationKeyEnvelope, TranslationPackageManifest, TranslationPayload } from "@lumatl/shared-types";
 
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
@@ -27,6 +27,25 @@ export function sha256File(path: string): string {
 }
 
 export function verifyManifestSignature(manifest: TranslationPackageManifest, publicKeyPem: string): boolean {
+  const { signature, ...unsignedManifest } = manifest;
+  const verifier = createVerify("RSA-SHA256");
+  verifier.update(canonicalJson(unsignedManifest));
+  verifier.end();
+  try {
+    return verifier.verify(publicKeyPem, signature, "base64");
+  } catch {
+    return false;
+  }
+}
+
+export function signLoaderUpdateManifest(manifest: Omit<LoaderUpdateManifest, "signature">, privateKeyPem: string): LoaderUpdateManifest {
+  const signer = createSign("RSA-SHA256");
+  signer.update(canonicalJson(manifest));
+  signer.end();
+  return { ...manifest, signature: signer.sign(privateKeyPem, "base64") };
+}
+
+export function verifyLoaderUpdateManifest(manifest: LoaderUpdateManifest, publicKeyPem: string): boolean {
   const { signature, ...unsignedManifest } = manifest;
   const verifier = createVerify("RSA-SHA256");
   verifier.update(canonicalJson(unsignedManifest));

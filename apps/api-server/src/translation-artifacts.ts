@@ -48,6 +48,7 @@ class FileArtifactRepository implements TranslationArtifactRepository {
     try {
       const persisted = JSON.parse(await readFile(this.path(packageId), "utf8")) as PersistedArtifact;
       if (!persisted.key_envelope) throw new Error("artifact key envelope is missing");
+      if (persisted.key_envelope.algorithm !== "aes-256-gcm") throw new Error("aws-kms envelope requires the S3 repository");
       const dataKey = unwrapDataKey(persisted.key_envelope, this.masterKey);
       return {
         package_id: persisted.package_id,

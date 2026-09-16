@@ -71,6 +71,8 @@ The API currently has demo and foundation endpoints:
 ```text
 GET  /health
 GET  /runtime/adapters
+POST /billing/webhooks/:provider
+POST /admin/subscriptions/reconcile
 POST /auth/login
 POST /auth/refresh
 GET  /me
@@ -102,19 +104,19 @@ POST /release-archives/:id/purge
 POST /releases/:id/artifact
 ```
 
-The shared domain layer contains a deterministic release resolver and the demo API exposes `GET /games/:id/translation?version=...`. It selects the newest active published release for the exact detected game version, ignores draft/archived/withdrawn releases and releases above the user's tier, and never substitutes a nearby version. `POST /auth/login` uses scrypt password verification, issues signed short-lived access/refresh tokens, and binds the session to a device fingerprint. `POST /launch-sessions` performs the online entitlement/device/version check on every translated launch and creates a short-lived launch session. No-database tests use in-memory fixtures; PostgreSQL migrations `001_release_workflow.sql` through `006_staff_title_scopes.sql` define persistent users, roles, releases, approvals, devices, subscriptions, refresh tokens, launch sessions, sources, bug reports, notifications, chat records, catalog metadata, archive snapshots, artifact claim state, and staff title scopes.
+The shared domain layer contains a deterministic release resolver and the demo API exposes `GET /games/:id/translation?version=...`. It selects the newest active published release for the exact detected game version, ignores draft/archived/withdrawn releases and releases above the user's tier, and never substitutes a nearby version. `POST /auth/login` uses scrypt password verification, issues signed short-lived access/refresh tokens, and binds the session to a device fingerprint. `POST /launch-sessions` performs the online entitlement/device/version check on every translated launch and creates a short-lived launch session. No-database tests use in-memory fixtures; PostgreSQL migrations `001_release_workflow.sql` through `009_subscription_events.sql` define persistent users, roles, releases, approvals, devices, subscriptions, refresh tokens, installations, launch journal, billing events, launch sessions, sources, bug reports, notifications, chat records, catalog metadata, archives, artifact claim state, engine adapters, and staff title scopes.
 
-The API uses demo data only when no database is configured. It has a PostgreSQL pool factory, checksum-protected transactional migration runner, normalized release/auth/support/catalog repositories and audit repository. With `DATABASE_URL`, migrations run before the server starts, users/roles/scopes/devices/refresh hashes/launch sessions, releases/approvals, sources/bug reports/notifications, catalog metadata and chat threads/messages are loaded from PostgreSQL, and their mutations use parameterized repository writes; provider grants are atomically claimed in PostgreSQL. Staff title scopes support translator/publisher/reviewer roles, and admin endpoints manage role/scope changes with audit events. The release workflow supports title-scoped uploads, artifact validation, review, publication, withdrawal, archive browsing and super-admin purge. Publisher publication/destructive operations become `ApprovalRequest` records; there is no physical release delete endpoint. S3/KMS and billing remain deployment integrations.
+The API uses demo data only when no database is configured. It has a PostgreSQL pool factory, checksum-protected transactional migration runner, normalized release/auth/support/catalog repositories and audit repository. With `DATABASE_URL`, migrations run before the server starts, users/roles/scopes/devices/refresh hashes/installations/launch journal, releases/approvals, billing events, sources/bug reports/notifications, catalog metadata and chat threads/messages are loaded from PostgreSQL, and their mutations use parameterized repository writes; provider grants are atomically claimed in PostgreSQL. Staff title scopes support translator/publisher/reviewer roles, and admin endpoints manage role/scope changes with audit events. The release workflow supports title-scoped uploads, artifact validation, review, publication, withdrawal, archive browsing and super-admin purge. Publisher publication/destructive operations become `ApprovalRequest` records; there is no physical release delete endpoint. Artifact storage supports persistent local and S3-compatible AWS/R2/MinIO backends with AES256 or aws:kms server-side encryption; when an AWS KMS key ID is configured, DEK envelopes use KMS Encrypt/Decrypt with package-id encryption context. Billing webhooks are HMAC-validated when configured and idempotent by provider event ID.
 
-The package builder has RSA-SHA256 manifest signing/verification, SHA-256 file hashing, AES-256-GCM payload encryption/decryption and DEK envelope wrapping helpers. Publishers/admins can upload a scoped manifest/ciphertext/data-key release artifact; API validation checks game/version/tier, manifest paths/signature when configured, ciphertext size/hash and GCM authentication, then stores ciphertext plus wrapped DEK. The Ren'Py bootstrap speaks the versioned authenticated newline JSON protocol over a Windows Named Pipe. The Tauri shell makes the one-time provider-grant request, receives per-launch ephemeral ciphertext/key outside React, validates/decrypts in memory, starts the provider, injects a temporary bootstrap into `game/`, launches the verified executable, and removes the bootstrap after exit. Production still needs S3-compatible object storage/KMS integration and signed update delivery.
+The package builder has RSA-SHA256 manifest signing/verification, SHA-256 file hashing, AES-256-GCM payload encryption/decryption and DEK envelope wrapping helpers. Publishers/admins can upload a scoped manifest/ciphertext/data-key release artifact; API validation checks game/version/tier, manifest paths/signature when configured, ciphertext size/hash and GCM authentication, then stores ciphertext plus wrapped DEK. The Ren'Py bootstrap speaks the versioned authenticated newline JSON protocol over a Windows Named Pipe. The Tauri shell makes the one-time provider-grant request, receives per-launch ephemeral ciphertext/key outside React, validates/decrypts in memory, starts the provider, injects a temporary bootstrap into `game/`, launches the verified executable, records native lifecycle events, and removes the bootstrap after exit.
 
 ## Verification
 
 Last test run:
 
 ```text
-Test Files  18 passed (18)
-Tests       60 passed (60)
+Test Files  22 passed (22)
+Tests       75 passed (75)
 ```
 
 Successful builds: desktop Vite, Tauri release, website, admin panel, API TypeScript, Ren'Py inspector and package-builder.
@@ -149,12 +151,12 @@ pnpm --filter @lumatl/desktop-loader tauri:build
 ## Next priorities
 
 1. Replace the remaining no-database fallback path in deployed environments with provisioned PostgreSQL and add token revocation/device limits/outbox delivery.
-2. Replace the local artifact repository with S3-compatible object storage and KMS-backed envelope-key rotation.
-3. Add signed launcher/adapter updates, adapter registry/version negotiation, and a real Ren'Py fixture.
-4. Add persistent game installation records and more platform discovery providers.
-5. Add billing abstraction and webhook handling.
-6. Complete admin upload UI for manifest/ciphertext/data-key ingestion and release validation status.
-7. Add crash-safe launch journal, provider lease/heartbeat, zeroization/cleanup and end-to-end game-process tests.
+2. Add KMS-backed envelope-key rotation and migration for existing S3 artifacts.
+3. Add signed launcher/adapter updates and a real Ren'Py fixture.
+4. Add more platform discovery providers beyond bounded default roots.
+5. Add billing reconciliation/expiry jobs for the selected provider.
+6. Expand admin upload UI with progress, manifest signature tooling and validation details.
+7. Add provider lease/heartbeat, zeroization/cleanup and end-to-end game-process tests.
 8. Run visual QA at desktop 1366x768/1920x1080 and mobile widths.
 
 Ren'Py discovery foundation is implemented in `packages/renpy-adapter`: bounded one-level candidate discovery, version marker detection, stable folder fingerprinting, explicit manual-path verification, temporary bootstrap injection and cleanup. The Tauri shell exposes discovery, confirmation and native translated launch; full real-game fixture QA remains.
@@ -167,7 +169,7 @@ E:\LumaTranslate.
 
 LumaTL — Windows-first закрытый подписочный loader переводов для Ren'Py. Он не скачивает оригинальные игры и не должен распаковывать перевод в папку игры. Доступы: Free, VIP, Premium. Первый экран desktop-loader — каталог. Стек: pnpm workspace, React/Vite/Tauri 2/Rust, Next.js website/admin, Fastify API, shared-types, shared-ui, Ren'Py adapter, package-builder и renpy-inspector.
 
-Проект восстановлен. Сначала прочитай CONTEXT_HANDOFF.md и README.md, затем запусти pnpm test; ожидается 5/5. Готовые Tauri-артефакты находятся в apps/desktop-loader/src-tauri/target/release/. API demo-only, PostgreSQL/S3/Stripe/JWT ещё не подключены. Runtime provider использует временный localhost HTTP bridge. Главный следующий этап — Windows named pipe и encrypted translation payload delivery без записи расшифрованных файлов в game folder.
+Проект находится в рабочей ветке `feature/version-release-foundation`. Сначала прочитай `CONTEXT_HANDOFF.md` и `README.md`, затем запусти `pnpm test`; текущая проверка ожидает 22 test files / 72 tests. PostgreSQL repositories, dynamic catalog, partner scopes, archive/purge, S3-compatible artifact repository, billing webhook idempotency, Windows Named Pipe provider, native-only ephemeral grants, installation registration и launch journal уже реализованы в foundation. Следующие production-задачи — KMS key rotation/reconciliation, signed launcher updates, billing expiry jobs и реальный Ren'Py fixture/end-to-end QA. Не возвращайся к HTTP bridge и распаковке plaintext в game folder.
 
 Перед изменениями предложи короткий технический план, затем реализуй и проверь тестами. Не делай DLL memory injection и не возвращайся к распаковке перевода в папку игры.
 ```

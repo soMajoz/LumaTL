@@ -93,6 +93,7 @@ describe("release workflow migration", () => {
   it("keeps engine adapter requirements as explicit catalog metadata", () => {
     expect(readMigration("007_engine_adapters.sql")).toContain("adapter_id");
     expect(readMigration("007_engine_adapters.sql")).toContain("games_adapter_lookup");
+    expect(readMigration("007_engine_adapters.sql")).toContain("identity_rules");
   });
 
   it("persists verified installations and crash-safe launch journal stages", () => {

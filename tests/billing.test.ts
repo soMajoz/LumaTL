@@ -14,4 +14,17 @@ describe("billing subscription events", () => {
     const store = createAuthStore();
     expect(applySubscriptionEvent(store, { event_id: "evt-2", provider: "stripe", user_id: "missing", tier: "vip", status: "active" })).toBe(false);
   });
+
+  it("stores an expiry timestamp that can be enforced by authentication", () => {
+    const store = createAuthStore();
+    applySubscriptionEvent(store, {
+      event_id: "evt-expiring",
+      provider: "stripe",
+      user_id: "user-demo",
+      tier: "vip",
+      status: "active",
+      ends_at: "2026-09-17T00:00:00.000Z",
+    });
+    expect(store.users.get("user-demo")).toMatchObject({ subscription_ends_at: "2026-09-17T00:00:00.000Z" });
+  });
 });

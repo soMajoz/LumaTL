@@ -65,6 +65,11 @@ function fromBase64Url(value: string): Buffer {
   return Buffer.from(value, "base64url");
 }
 
+function hasUsableSubscription(user: AuthUserRecord, now: number): boolean {
+  if (user.subscription_status !== "active") return false;
+  return !user.subscription_ends_at || Date.parse(user.subscription_ends_at) > now;
+}
+
 export function hashPassword(password: string): string {
   if (!password || password.length < 8) throw new Error("password must contain at least 8 characters");
   const salt = randomBytes(16);
@@ -182,8 +187,20 @@ export function applySubscriptionEvent(store: AuthStore, event: SubscriptionEven
     ...user,
     subscription_tier: event.tier,
     subscription_status: event.status,
+    subscription_ends_at: event.ends_at,
   });
   return true;
+}
+
+export function expireSubscriptions(store: AuthStore, now = Date.now()): string[] {
+  const expired: string[] = [];
+  for (const user of store.users.values()) {
+    if (user.subscription_status === "active" && user.subscription_ends_at && Date.parse(user.subscription_ends_at) <= now) {
+      store.users.set(user.id, { ...user, subscription_status: "cancelled" });
+      expired.push(user.id);
+    }
+  }
+  return expired;
 }
 
 export function publicUser(user: AuthUserRecord): AuthenticatedUser {
@@ -198,7 +215,7 @@ export function login(
   now = Date.now(),
 ): LoginResult | null {
   const user = [...store.users.values()].find((candidate) => candidate.email.toLowerCase() === input.email.trim().toLowerCase());
-  if (!user || user.subscription_status === "cancelled" || !verifyPassword(input.password, user.password_hash)) return null;
+  if (!user || !hasUsableSubscription(user, now) || !verifyPassword(input.password, user.password_hash)) return null;
 
   const existingDevice = [...store.devices.values()].find(
     (device) => device.user_id === user.id && device.fingerprint === input.device_fingerprint,
@@ -242,7 +259,7 @@ export function refreshAccessToken(store: AuthStore, refreshToken: string, secre
   }
   const device = store.devices.get(record.device_id);
   const user = store.users.get(record.user_id);
-  if (!device || device.status !== "active" || !user || user.subscription_status === "cancelled") return null;
+  if (!device || device.status !== "active" || !user || !hasUsableSubscription(user, now)) return null;
   const iat = Math.floor(now / 1000);
   return createAccessToken({
     sub: user.id,
@@ -263,7 +280,7 @@ export function authenticateAccessToken(store: AuthStore, token: string, secret:
   if (!claims) return null;
   const user = store.users.get(claims.sub);
   const device = store.devices.get(claims.device_id);
-  if (!user || !device || device.user_id !== user.id || device.status !== "active" || user.subscription_status === "cancelled") return null;
+  if (!user || !device || device.user_id !== user.id || device.status !== "active" || !hasUsableSubscription(user, now)) return null;
   return { user: publicUser(user), device, claims };
 }
 

@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { BookOpen, ChevronDown, Download, Gamepad2, Grid2X2, Library, LogOut, Menu, Search, Settings, ShieldCheck, Sparkles, UserRound, X } from "lucide-react";
-import { createChatThread, createLaunchSession, discoverGameCandidates, getDeviceFingerprint, loadCatalog, loadChatMessages, loadChatSpaces, loadChatThreads, loadCurrentUser, loadSources, loadTaxonomy, login, logout, registerInstallation, sendChatMessage, startProvider, submitBugReport, verifyGameFolder, type NativeCandidate } from "./api";
-import type { AuthenticatedUser, ChatMessage, ChatThread, EngineId, GameSource } from "@lumatl/shared-types";
+import { createChatThread, createLaunchSession, discoverGameCandidates, getDeviceFingerprint, loadCatalog, loadChatMessages, loadChatSpaces, loadChatThreads, loadCurrentUser, loadInstallations, loadSources, loadTaxonomy, login, logout, registerInstallation, sendChatMessage, startProvider, submitBugReport, verifyGameFolder, type NativeCandidate } from "./api";
+import type { AuthenticatedUser, ChatMessage, ChatThread, EngineId, GameIdentityRules, GameSource } from "@lumatl/shared-types";
 
 type Tier = "Free" | "VIP" | "Premium";
-type Game = { id: string; title: string; subtitle: string; genre: string; tier: Tier; color: string; mark: string; engine: EngineId; adapterAvailable: boolean; version: string; progress?: number; installed?: boolean; updated?: boolean };
+type Game = { id: string; title: string; subtitle: string; genre: string; tier: Tier; color: string; mark: string; engine: EngineId; adapterAvailable: boolean; identityRules?: GameIdentityRules; version: string; progress?: number; installed?: boolean; updated?: boolean };
 
 const games: Game[] = [];
 
@@ -30,7 +30,7 @@ export function App() {
 
   useEffect(() => {
     if (!signedIn) return;
-    void Promise.all([loadCatalog(), loadTaxonomy()]).then(([remoteCatalog, taxonomy]) => {
+    void Promise.all([loadCatalog(), loadTaxonomy(), loadInstallations()]).then(([remoteCatalog, taxonomy, installations]) => {
       const colors = ["#234b63", "#39584d", "#64454a", "#4c4c3e", "#3e4d62", "#4a5a52"];
       const mapped = remoteCatalog.map((game, index) => ({
         id: game.id,
@@ -40,10 +40,11 @@ export function App() {
         tier: (game.subscription_tier[0].toUpperCase() + game.subscription_tier.slice(1)) as Tier,
         color: colors[index % colors.length],
         mark: game.title.split(" ").map((word) => word[0]).join("").slice(0, 2),
-        installed: game.installed,
+        installed: installations.some((installation) => installation.game_id === game.id && installation.status === "active"),
         updated: game.update_available,
         engine: game.engine,
         adapterAvailable: game.adapter_available !== false,
+        identityRules: game.identity_rules,
         version: game.translation_version,
       }));
       setCatalog(mapped);
@@ -117,7 +118,7 @@ function GameModal({ game, onClose }: { game: Game; onClose: () => void }) {
     if (!path.trim()) return;
     setStatus("Verifying engine, version and fingerprint…");
     try {
-      const result = await verifyGameFolder(path.trim(), expectedVersion);
+      const result = await verifyGameFolder(path.trim(), expectedVersion, game.identityRules);
       if (!result.accepted || !result.detected_version) {
         setVerified(null);
         setStatus(result.reasons.join(" · ") || "Folder verification failed.");
@@ -153,8 +154,14 @@ function GameModal({ game, onClose }: { game: Game; onClose: () => void }) {
       return;
     }
     try {
-      const result = await createLaunchSession({ gameId: game.id, gameVersion: verified.version, fingerprint: verified.fingerprint, installationId: verified.installationId });
-      const launched = await startProvider(result.session.id, verified.path, verified.executable);
+      const fresh = await verifyGameFolder(verified.path, verified.version, game.identityRules);
+      if (!fresh.accepted || !fresh.detected_version || (verified.fingerprint && fresh.fingerprint !== verified.fingerprint)) {
+        setStatus("The game folder changed since verification; verify it again before launch.");
+        setVerified(null);
+        return;
+      }
+      const result = await createLaunchSession({ gameId: game.id, gameVersion: fresh.detected_version, fingerprint: fresh.fingerprint ?? undefined, installationId: verified.installationId });
+      const launched = await startProvider(result.session.id, verified.path, verified.executable, fresh.detected_version, fresh.fingerprint ?? undefined);
       setStatus(`Online check passed · release ${result.release.id} selected automatically · game process ${launched.process_id}`);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Online launch check failed.");

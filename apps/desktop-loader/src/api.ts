@@ -7,6 +7,7 @@ import type {
   ChatSpace,
   DeviceRecord,
   GameCategory,
+  GameIdentityRules,
   GameSource,
   GameSummary,
   LaunchSession,
@@ -128,6 +129,12 @@ export async function registerInstallation(input: { gameId: string; path: string
   })).installation;
 }
 
+export async function loadInstallations(): Promise<Array<{ id: string; game_id: string; path: string; executable_path: string; detected_version: string; fingerprint: string; status: string }>> {
+  const token = localStorage.getItem("lumatl.access_token");
+  if (!token) return [];
+  return (await request<{ installations: Array<{ id: string; game_id: string; path: string; executable_path: string; detected_version: string; fingerprint: string; status: string }> }>("/installations", { headers: { authorization: `Bearer ${token}` } })).installations;
+}
+
 export async function postLaunchEvent(sessionId: string, stage: "provider_started" | "game_started" | "game_exited" | "failed", details: Record<string, unknown> = {}): Promise<void> {
   const token = localStorage.getItem("lumatl.access_token");
   if (!token) return;
@@ -138,10 +145,10 @@ export async function postLaunchEvent(sessionId: string, stage: "provider_starte
   });
 }
 
-export async function startProvider(launchSessionId: string, gamePath: string, executable: string): Promise<{ process_id: number; bootstrap_path: string }> {
+export async function startProvider(launchSessionId: string, gamePath: string, executable: string, gameVersion: string, fingerprint?: string): Promise<{ process_id: number; bootstrap_path: string }> {
   const accessToken = localStorage.getItem("lumatl.access_token");
   if (!accessToken) throw new Error("authentication_required");
-  return invoke("launch_translated_game", { apiBaseUrl: apiBase, accessToken, launchSessionId, gamePath, executable });
+  return invoke("launch_translated_game", { apiBaseUrl: apiBase, accessToken, launchSessionId, gamePath, executable, gameVersion, fingerprint });
 }
 
 export async function submitBugReport(input: { gameId: string; gameVersion: string; releaseId?: string; title: string; description: string; diagnosticConsent: boolean }): Promise<BugReport> {
@@ -200,8 +207,13 @@ export async function discoverGameCandidates(): Promise<NativeCandidate[]> {
   }
 }
 
-export async function verifyGameFolder(path: string, expectedVersion?: string): Promise<NativeVerification> {
-  return invoke<NativeVerification>("verify_game_folder", { path, expectedVersion });
+export async function verifyGameFolder(path: string, expectedVersion?: string, identityRules?: GameIdentityRules): Promise<NativeVerification> {
+  return invoke<NativeVerification>("verify_game_folder", {
+    path,
+    expectedVersion,
+    expectedExecutableNames: identityRules?.executable_names,
+    requiredRelativePaths: identityRules?.required_files,
+  });
 }
 
 export async function getDeviceFingerprint(): Promise<string> {

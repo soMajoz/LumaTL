@@ -46,7 +46,8 @@ POST /auth/refresh
 GET  /me
 GET  /runtime/adapters
 POST /billing/webhooks/:provider
-POST /billing/webhooks/:provider
+GET  /updates/loader
+POST /admin/subscriptions/reconcile
 POST /launch-sessions
 POST /launch-sessions/:id/provider-grant   # native host only, one-time
 POST /launch-sessions/:id/close
@@ -81,4 +82,4 @@ Publisher workflow endpoints are available for assigned titles: `POST /games/:id
 
 Ren'Py discovery is intentionally bounded: the adapter accepts only known platform/default roots, checks the root itself or its immediate child folders, and returns a candidate for user confirmation. Manual paths pass through the same engine/version/fingerprint verification before they can be registered or launched.
 
-Translation protection now has four concrete layers in the foundation: package payloads are AES-256-GCM encrypted, manifests are RSA-SHA256 signed, each release data key is envelope-wrapped by a server master key, and each launch gets a one-time ephemeral re-encryption grant plus short-lived provider token. Communication uses a randomized local Windows Named Pipe with session-token validation. Publishers/admins upload ciphertext + manifest + data key through a scoped API; the server validates GCM/hash/version/tier, stores ciphertext in local or S3-compatible object storage and only the wrapped key, and the native provider checks the launch artifact before keeping plaintext in memory. S3/R2/MinIO endpoints and server-side AES256/KMS encryption are configurable; billing webhook idempotency, KMS key rotation and signed launcher update delivery remain deployment hardening.
+Translation protection now has four concrete layers in the foundation: package payloads are AES-256-GCM encrypted, manifests are RSA-SHA256 signed, each release data key is envelope-wrapped by a server master key or AWS KMS, and each launch gets a one-time ephemeral re-encryption grant plus short-lived provider token. Communication uses a randomized local Windows Named Pipe with session-token validation. Publishers/admins upload ciphertext + manifest + data key through a scoped API; the server validates GCM/hash/version/tier, stores ciphertext in local or S3-compatible object storage and only the wrapped key, and the native provider checks the launch artifact before keeping plaintext in memory. S3/R2/MinIO endpoints and server-side AES256/KMS encryption are configurable; billing webhook idempotency, KMS key rotation and signed launcher update delivery remain deployment hardening.

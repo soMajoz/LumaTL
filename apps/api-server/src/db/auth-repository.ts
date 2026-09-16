@@ -4,6 +4,7 @@ import type { DeviceRecord, LaunchSession, SubscriptionEvent, SubscriptionStatus
 
 export type AuthRepositoryClient = {
   query(text: string, values?: readonly unknown[]): Promise<{ rows: readonly Record<string, unknown>[] }>;
+  connect?: () => Promise<{ query(text: string, values?: readonly unknown[]): Promise<{ rows: readonly Record<string, unknown>[] }>; release(): void }>;
 };
 
 function iso(value: unknown): string {
@@ -14,7 +15,7 @@ export async function loadAuthStore(client: AuthRepositoryClient, store: AuthSto
   const [users, roles, scopes, devices, refreshTokens, launchSessions] = await Promise.all([
     client.query(`
       SELECT u.id, u.email, u.password_hash, u.active,
-             s.tier, s.status
+             s.tier, s.status, s.ends_at
         FROM users u
         LEFT JOIN LATERAL (
           SELECT tier, status
@@ -63,6 +64,7 @@ export async function loadAuthStore(client: AuthRepositoryClient, store: AuthSto
       password_hash: String(row.password_hash),
       subscription_tier: (row.tier ?? "free") as SubscriptionTier,
       subscription_status: (row.status ?? "cancelled") as SubscriptionStatus,
+      subscription_ends_at: row.ends_at ? new Date(String(row.ends_at)).toISOString() : undefined,
       roles: rolesByUser.get(id) ?? ["customer"],
       assigned_game_ids: gamesByPublisher.get(id) ?? [],
     };
@@ -184,15 +186,23 @@ export async function setTitleScope(client: AuthRepositoryClient, userId: string
 }
 
 export async function persistSubscriptionEvent(client: AuthRepositoryClient, event: SubscriptionEvent): Promise<boolean> {
-  const inserted = await client.query(
+  const connection = client.connect ? await client.connect() : null;
+  const runner = connection ?? client;
+  try {
+  await runner.query("BEGIN");
+  const inserted = await runner.query(
     `INSERT INTO subscription_events (event_id, provider, user_id, tier, status, provider_reference, ends_at)
      VALUES ($1, $2, $3, $4, $5, $6, $7)
      ON CONFLICT (event_id) DO NOTHING
      RETURNING event_id`,
     [event.event_id, event.provider, event.user_id, event.tier, event.status, event.provider_reference ?? null, event.ends_at ?? null],
   );
-  if (inserted.rows.length === 0) return false;
-  await client.query(
+  if (inserted.rows.length === 0) {
+    await runner.query("ROLLBACK");
+    return false;
+  }
+  try {
+  await runner.query(
     `INSERT INTO subscriptions (id, user_id, tier, status, provider, provider_reference, starts_at, ends_at)
      VALUES ($1, $2, $3, $4, $5, $6, NOW(), $7)
      ON CONFLICT (id) DO UPDATE
@@ -200,7 +210,26 @@ export async function persistSubscriptionEvent(client: AuthRepositoryClient, eve
            provider_reference = EXCLUDED.provider_reference, ends_at = EXCLUDED.ends_at, updated_at = NOW()`,
     [`subscription-event-${event.event_id}`, event.user_id, event.tier, event.status, event.provider, event.provider_reference ?? null, event.ends_at ?? null],
   );
+  await runner.query("COMMIT");
   return true;
+  } catch (error) {
+    await runner.query("ROLLBACK");
+    throw error;
+  }
+  } finally {
+    connection?.release();
+  }
+}
+
+export async function expireSubscriptions(client: AuthRepositoryClient, now: string): Promise<string[]> {
+  const result = await client.query(
+    `UPDATE subscriptions
+        SET status = 'cancelled', updated_at = NOW()
+      WHERE status = 'active' AND ends_at IS NOT NULL AND ends_at <= $1
+      RETURNING user_id`,
+    [now],
+  );
+  return result.rows.map((row) => String(row.user_id));
 }
 
 export async function claimLaunchArtifact(client: AuthRepositoryClient, sessionId: string, issuedAt: string): Promise<boolean> {

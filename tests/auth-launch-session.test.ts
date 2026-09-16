@@ -52,6 +52,7 @@ describe("authenticated launch sessions", () => {
       payload: {
         game_id: "game-aurora",
         game_version: "3",
+        fingerprint: "aurora-fingerprint",
         device_id: credentials.device.id,
         installation_id: installation.json().installation.id,
       },

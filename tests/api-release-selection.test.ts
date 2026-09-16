@@ -1,6 +1,8 @@
 import { afterAll, describe, expect, it } from "vitest";
+import { generateKeyPairSync } from "node:crypto";
 import { app } from "../apps/api-server/src/server";
 import { resolveGameRelease } from "../apps/api-server/src/domain";
+import { signLoaderUpdateManifest } from "../tools/package-builder/src/index";
 
 afterAll(async () => {
   await app.close();
@@ -68,5 +70,28 @@ describe("runtime adapter catalog", () => {
       expect.objectContaining({ adapter_id: "renpy-memory-provider", launch_strategy: "renpy_bootstrap_named_pipe" }),
     ]));
     expect(response.json().adapters[0]).not.toHaveProperty("script");
+  });
+});
+
+describe("signed loader updates", () => {
+  it("serves only a signature-verified update manifest", async () => {
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const manifest = signLoaderUpdateManifest({
+      channel: "stable",
+      version: "0.2.0",
+      min_supported_version: "0.1.0",
+      download_url: "https://updates.example/lumatl-0.2.0.msi",
+      sha256: "abc123",
+    }, privateKey.export({ type: "pkcs8", format: "pem" }).toString());
+    process.env.LUMATL_LOADER_UPDATE_MANIFEST = JSON.stringify(manifest);
+    process.env.LUMATL_LOADER_UPDATE_PUBLIC_KEY = publicKey.export({ type: "spki", format: "pem" }).toString();
+    const response = await app.inject({ method: "GET", url: "/updates/loader" });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().update).toMatchObject({ version: "0.2.0" });
+    process.env.LUMATL_LOADER_UPDATE_MANIFEST = JSON.stringify({ ...manifest, download_url: "https://evil.example/payload" });
+    const tampered = await app.inject({ method: "GET", url: "/updates/loader" });
+    expect(tampered.statusCode).toBe(503);
+    delete process.env.LUMATL_LOADER_UPDATE_MANIFEST;
+    delete process.env.LUMATL_LOADER_UPDATE_PUBLIC_KEY;
   });
 });
