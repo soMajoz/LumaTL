@@ -230,7 +230,7 @@ export async function sendChatMessage(threadId: string, body: string): Promise<C
 
 export async function discoverGameCandidates(): Promise<NativeCandidate[]> {
   try {
-    return invoke<NativeCandidate[]>("discover_game_candidates");
+    return await invoke<NativeCandidate[]>("discover_game_candidates");
   } catch {
     return [];
   }

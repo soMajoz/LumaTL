@@ -383,7 +383,7 @@ app.post("/auth/logout", async (request, reply) => {
   const auth = authenticatedRequest(request);
   const refreshToken = (request.body as { refresh_token?: string } | undefined)?.refresh_token?.trim();
   if (!auth && !refreshToken) return reply.code(401).send({ error: "authentication_required" });
-  if (auth) revokeAccessSession(authStore, auth.claims.session_id);
+  if (auth) revokeAccessSession(authStore, auth.claims.session_id, auth.claims.exp * 1000);
   if (refreshToken) revokeRefreshToken(authStore, refreshToken);
   if (persistencePool) {
     if (auth) await revokeAccessSessionInDatabase(persistencePool, auth.claims.session_id, auth.user.id);

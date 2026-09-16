@@ -39,7 +39,7 @@ export async function loadAuthStore(client: AuthRepositoryClient, store: AuthSto
     client.query("SELECT id, user_id, name, fingerprint, status, first_seen_at, last_seen_at FROM devices"),
     client.query("SELECT token_hash, user_id, device_id, expires_at FROM refresh_tokens WHERE revoked_at IS NULL"),
     client.query("SELECT id, user_id, device_id, game_id, game_version, release_id, installation_id, status, created_at, expires_at, provider_token_hash FROM launch_sessions"),
-    client.query("SELECT session_id FROM revoked_access_sessions"),
+    client.query("SELECT session_id, revoked_at FROM revoked_access_sessions"),
   ]);
 
   const rolesByUser = new Map<string, SystemRole[]>();
@@ -96,7 +96,9 @@ export async function loadAuthStore(client: AuthRepositoryClient, store: AuthSto
   store.launchSessions.clear();
   store.providerTokenHashes.clear();
   store.revokedAccessSessions.clear();
-  for (const row of revokedSessions.rows) store.revokedAccessSessions.add(String(row.session_id));
+  for (const row of revokedSessions.rows) {
+    store.revokedAccessSessions.set(String(row.session_id), Date.parse(iso(row.revoked_at)) + 15 * 60 * 1000);
+  }
   for (const row of launchSessions.rows) {
     const session: LaunchSession = {
       id: String(row.id),

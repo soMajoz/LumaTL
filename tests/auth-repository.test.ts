@@ -17,7 +17,7 @@ describe("persistent auth and audit repositories", () => {
         if (text.includes("publisher_title_scopes")) return { rows: [{ user_id: "user-1", game_id: "game-1" }] };
         if (text.includes("FROM devices")) return { rows: [{ id: "device-1", user_id: "user-1", name: "QA", fingerprint: "fp", status: "active", first_seen_at: "2026-01-01T00:00:00Z", last_seen_at: "2026-01-02T00:00:00Z" }] };
         if (text.includes("FROM refresh_tokens")) return { rows: [{ token_hash: "hash-token", user_id: "user-1", device_id: "device-1", expires_at: "2026-12-01T00:00:00Z" }] };
-        if (text.includes("FROM revoked_access_sessions")) return { rows: [{ session_id: "auth-revoked" }] };
+        if (text.includes("FROM revoked_access_sessions")) return { rows: [{ session_id: "auth-revoked", revoked_at: "2026-09-16T00:00:00Z" }] };
         return { rows: [{ id: "launch-1", user_id: "user-1", device_id: "device-1", game_id: "game-1", game_version: "3", release_id: "release-1", status: "active", created_at: "2026-01-01T00:00:00Z", expires_at: "2026-01-01T01:00:00Z", provider_token_hash: "provider-hash" }] };
       },
     };
