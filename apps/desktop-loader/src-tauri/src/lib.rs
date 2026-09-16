@@ -6,6 +6,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
+use std::time::Duration;
 
 mod provider;
 
@@ -401,15 +402,48 @@ fn launch_game_internal(
             &launch_session_id,
             "game_started",
         );
-        let _ = child.wait();
+        let mut missed_heartbeats = 0u8;
+        let mut failed_lease = false;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_status)) => break,
+                Ok(None) => {
+                    thread::sleep(Duration::from_secs(30));
+                    if provider::post_launch_event(
+                        &api_base_url,
+                        &access_token,
+                        &launch_session_id,
+                        "heartbeat",
+                    ) {
+                        missed_heartbeats = 0;
+                    } else {
+                        missed_heartbeats = missed_heartbeats.saturating_add(1);
+                        if missed_heartbeats >= 3 {
+                            let _ = child.kill();
+                            provider::post_launch_event(
+                                &api_base_url,
+                                &access_token,
+                                &launch_session_id,
+                                "failed",
+                            );
+                            failed_lease = true;
+                            break;
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
         let _ = fs::remove_file(cleanup_bootstrap);
         let _ = fs::remove_file(cleanup_cache);
-        provider::post_launch_event(
-            &api_base_url,
-            &access_token,
-            &launch_session_id,
-            "game_exited",
-        );
+        if !failed_lease {
+            provider::post_launch_event(
+                &api_base_url,
+                &access_token,
+                &launch_session_id,
+                "game_exited",
+            );
+        }
     });
 
     Ok(GameLaunchHandle {

@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS launch_journal (
   id TEXT PRIMARY KEY,
   launch_session_id TEXT NOT NULL REFERENCES launch_sessions(id) ON DELETE RESTRICT,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
-  stage TEXT NOT NULL CHECK (stage IN ('session_created', 'entitlement_verified', 'artifact_claimed', 'provider_started', 'game_started', 'game_exited', 'session_closed', 'failed')),
+  stage TEXT NOT NULL CHECK (stage IN ('session_created', 'entitlement_verified', 'artifact_claimed', 'provider_started', 'game_started', 'heartbeat', 'game_exited', 'session_closed', 'failed')),
   details JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

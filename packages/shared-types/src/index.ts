@@ -198,6 +198,7 @@ export const launchJournalStages = [
   "artifact_claimed",
   "provider_started",
   "game_started",
+  "heartbeat",
   "game_exited",
   "session_closed",
   "failed",

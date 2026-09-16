@@ -57,15 +57,16 @@ pub fn post_launch_event(
     access_token: &str,
     launch_session_id: &str,
     stage: &str,
-) {
+) -> bool {
     let url = format!(
         "{}/launch-sessions/{}/events",
         api_base_url.trim_end_matches('/'),
         launch_session_id
     );
-    let _ = ureq::post(&url)
+    ureq::post(&url)
         .set("Authorization", &format!("Bearer {access_token}"))
-        .send_json(serde_json::json!({ "stage": stage }));
+        .send_json(serde_json::json!({ "stage": stage }))
+        .is_ok()
 }
 
 #[cfg(windows)]

@@ -872,7 +872,8 @@ app.post("/launch-sessions/:id/events", async (request, reply) => {
   if (!session || session.user_id !== auth.user.id || session.device_id !== auth.device.id) return reply.code(404).send({ error: "launch_session_not_found" });
   const body = (request.body ?? {}) as { stage?: string; details?: Record<string, unknown> };
   const stage = body.stage as import("@lumatl/shared-types").LaunchJournalStage;
-  if (!["provider_started", "game_started", "game_exited", "failed"].includes(stage)) return reply.code(400).send({ error: "invalid_launch_event" });
+  if (!["provider_started", "game_started", "heartbeat", "game_exited", "failed"].includes(stage)) return reply.code(400).send({ error: "invalid_launch_event" });
+  if (session.status !== "active" || Date.parse(session.expires_at) <= Date.now()) return reply.code(409).send({ error: "launch_session_expired" });
   await recordLaunchJournal(session.id, auth.user.id, stage, body.details ?? {});
   if (stage === "game_exited" || stage === "failed") {
     const closed = closeLaunchSession(authStore, session.id, auth.user.id);

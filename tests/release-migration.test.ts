@@ -103,6 +103,7 @@ describe("release workflow migration", () => {
     expect(sql).toContain("CREATE TABLE IF NOT EXISTS launch_journal");
     expect(sql).toContain("installation_id");
     expect(sql).toContain("game_started");
+    expect(sql).toContain("heartbeat");
     expect(sql).toContain("ON DELETE RESTRICT");
   });
 
