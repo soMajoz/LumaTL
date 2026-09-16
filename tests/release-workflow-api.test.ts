@@ -1,5 +1,7 @@
 import { afterAll, describe, expect, it } from "vitest";
+import { randomBytes } from "node:crypto";
 import { app } from "../apps/api-server/src/server";
+import { encryptPayload } from "../tools/package-builder/src/index";
 
 async function login(email: string, password: string, fingerprint: string): Promise<{ access_token: string }> {
   const response = await app.inject({
@@ -32,6 +34,34 @@ describe("release workflow API", () => {
     expect(created.statusCode).toBe(201);
     expect(created.json().release).toMatchObject({ status: "uploaded", created_by: "user-publisher" });
     const releaseId = created.json().release.id as string;
+
+    const dataKey = randomBytes(32);
+    const encrypted = encryptPayload(Buffer.from(JSON.stringify({ "Missing line": "Пропущенная строка" }), "utf8"), dataKey);
+    const manifest = {
+      package_id: "aurora-package-4",
+      game_id: "game-aurora",
+      engine: "renpy" as const,
+      language: "ru",
+      package_version: "4.0.0",
+      required_game_version: "3",
+      tier: "vip" as const,
+      install_strategy: "renpy_memory_provider" as const,
+      files: [{ path: "translations/table.json", sha256: encrypted.payload.ciphertext_sha256, size: encrypted.ciphertext.length }],
+      payload: encrypted.payload,
+      signature: "test-signature",
+    };
+    const uploadedArtifact = await app.inject({
+      method: "POST",
+      url: `/releases/${releaseId}/artifact`,
+      headers: { authorization: `Bearer ${publisher.access_token}` },
+      payload: {
+        manifest,
+        ciphertext_base64: encrypted.ciphertext.toString("base64url"),
+        data_key_base64: dataKey.toString("base64url"),
+      },
+    });
+    expect(uploadedArtifact.statusCode).toBe(201);
+    expect(uploadedArtifact.json().release.status).toBe("validating");
 
     const submitted = await app.inject({
       method: "POST",
@@ -107,6 +137,24 @@ describe("release workflow API", () => {
       payload: { decision: "approve" },
     });
     expect(archived.json().release.status).toBe("archived");
+
+    const archiveList = await app.inject({
+      method: "GET",
+      url: "/release-archives",
+      headers: { authorization: `Bearer ${admin.access_token}` },
+    });
+    expect(archiveList.statusCode).toBe(200);
+    expect(archiveList.json().archives).toEqual(expect.arrayContaining([expect.objectContaining({ release_id: releaseId })]));
+
+    const superAdmin = await login("superadmin@lumatl.local", "superadmin-password", "release-super-admin-device");
+    const archiveId = archiveList.json().archives.find((archive: { release_id: string }) => archive.release_id === releaseId).id as string;
+    const purged = await app.inject({
+      method: "POST",
+      url: `/release-archives/${archiveId}/purge`,
+      headers: { authorization: `Bearer ${superAdmin.access_token}` },
+    });
+    expect(purged.statusCode).toBe(200);
+    expect(purged.json().archive).toMatchObject({ release_id: releaseId, purged_by: "user-super-admin" });
 
     const deleted = await app.inject({ method: "DELETE", url: `/releases/${releaseId}`, headers: { authorization: `Bearer ${publisher.access_token}` } });
     expect(deleted.statusCode).toBe(404);

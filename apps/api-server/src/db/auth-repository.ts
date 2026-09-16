@@ -27,7 +27,16 @@ export async function loadAuthStore(client: AuthRepositoryClient, store: AuthSto
        ORDER BY u.id
     `),
     client.query("SELECT user_id, role FROM user_roles ORDER BY user_id, role"),
-    client.query("SELECT publisher_id, game_id FROM publisher_title_scopes WHERE status = 'active' ORDER BY publisher_id, game_id"),
+    client.query(`
+      SELECT publisher_id AS user_id, game_id
+        FROM publisher_title_scopes
+       WHERE status = 'active'
+      UNION
+      SELECT user_id, game_id
+        FROM staff_title_scopes
+       WHERE status = 'active'
+       ORDER BY user_id, game_id
+    `),
     client.query("SELECT id, user_id, name, fingerprint, status, first_seen_at, last_seen_at FROM devices"),
     client.query("SELECT token_hash, user_id, device_id, expires_at FROM refresh_tokens WHERE revoked_at IS NULL"),
     client.query("SELECT id, user_id, device_id, game_id, game_version, release_id, status, created_at, expires_at, provider_token_hash FROM launch_sessions"),
@@ -41,8 +50,8 @@ export async function loadAuthStore(client: AuthRepositoryClient, store: AuthSto
   }
   const gamesByPublisher = new Map<string, string[]>();
   for (const row of scopes.rows) {
-    if (!gamesByPublisher.has(String(row.publisher_id))) gamesByPublisher.set(String(row.publisher_id), []);
-    gamesByPublisher.get(String(row.publisher_id))!.push(String(row.game_id));
+    if (!gamesByPublisher.has(String(row.user_id))) gamesByPublisher.set(String(row.user_id), []);
+    gamesByPublisher.get(String(row.user_id))!.push(String(row.game_id));
   }
 
   store.users.clear();
@@ -134,4 +143,52 @@ export async function updateLaunchSession(client: AuthRepositoryClient, session:
     `UPDATE launch_sessions SET status = $1, expires_at = $2, closed_at = CASE WHEN $1 = 'closed' THEN $2 ELSE closed_at END WHERE id = $3`,
     [session.status, session.expires_at, session.id],
   );
+}
+
+export async function updateProviderTokenHash(client: AuthRepositoryClient, sessionId: string, providerTokenHash: string): Promise<void> {
+  await client.query(
+    "UPDATE launch_sessions SET provider_token_hash = $1 WHERE id = $2 AND status = 'active'",
+    [providerTokenHash, sessionId],
+  );
+}
+
+export async function setUserRole(client: AuthRepositoryClient, userId: string, role: SystemRole, enabled: boolean): Promise<void> {
+  if (enabled) {
+    await client.query(
+      "INSERT INTO user_roles (user_id, role) VALUES ($1, $2) ON CONFLICT (user_id, role) DO NOTHING",
+      [userId, role],
+    );
+  } else {
+    await client.query("DELETE FROM user_roles WHERE user_id = $1 AND role = $2", [userId, role]);
+  }
+}
+
+export async function setTitleScope(client: AuthRepositoryClient, userId: string, gameId: string, role: "translator" | "publisher" | "reviewer", enabled: boolean): Promise<void> {
+  await client.query(
+    `INSERT INTO staff_title_scopes (user_id, game_id, role, status, assigned_at, revoked_at)
+     VALUES ($1, $2, $3, $4, NOW(), CASE WHEN $4 = 'revoked' THEN NOW() ELSE NULL END)
+     ON CONFLICT (user_id, game_id, role) DO UPDATE
+       SET status = EXCLUDED.status, assigned_at = EXCLUDED.assigned_at, revoked_at = EXCLUDED.revoked_at`,
+    [userId, gameId, role, enabled ? "active" : "revoked"],
+  );
+  if (role === "publisher") {
+    await client.query(
+      `INSERT INTO publisher_title_scopes (publisher_id, game_id, status, assigned_at, revoked_at)
+       VALUES ($1, $2, $3, NOW(), CASE WHEN $3 = 'revoked' THEN NOW() ELSE NULL END)
+       ON CONFLICT (publisher_id, game_id) DO UPDATE
+       SET status = EXCLUDED.status, assigned_at = EXCLUDED.assigned_at, revoked_at = EXCLUDED.revoked_at`,
+      [userId, gameId, enabled ? "active" : "revoked"],
+    );
+  }
+}
+
+export async function claimLaunchArtifact(client: AuthRepositoryClient, sessionId: string, issuedAt: string): Promise<boolean> {
+  const result = await client.query(
+    `UPDATE launch_sessions
+        SET artifact_issued_at = $1
+      WHERE id = $2 AND artifact_issued_at IS NULL AND status = 'active' AND expires_at > NOW()
+      RETURNING id`,
+    [issuedAt, sessionId],
+  );
+  return result.rows.length > 0;
 }

@@ -23,15 +23,16 @@ pub struct ProviderHandle {
 }
 
 #[derive(Deserialize)]
-struct ProviderArtifactResponse {
-    provider_artifact: ProviderArtifact,
+pub struct ProviderGrantResponse {
+    pub provider_session_token: String,
+    pub provider_artifact: ProviderArtifact,
 }
 
-pub fn fetch_artifact(
+pub fn fetch_provider_grant(
     api_base_url: &str,
     access_token: &str,
     launch_session_id: &str,
-) -> Result<ProviderArtifact, String> {
+) -> Result<ProviderGrantResponse, String> {
     if api_base_url.contains(['\r', '\n'])
         || access_token.trim().is_empty()
         || launch_session_id.is_empty()
@@ -39,7 +40,7 @@ pub fn fetch_artifact(
         return Err("provider artifact request is invalid".to_string());
     }
     let url = format!(
-        "{}/launch-sessions/{}/artifact",
+        "{}/launch-sessions/{}/provider-grant",
         api_base_url.trim_end_matches('/'),
         launch_session_id
     );
@@ -47,8 +48,7 @@ pub fn fetch_artifact(
         .set("Authorization", &format!("Bearer {access_token}"))
         .call()
         .map_err(|error| format!("could not download translation artifact: {error}"))?
-        .into_json::<ProviderArtifactResponse>()
-        .map(|response| response.provider_artifact)
+        .into_json::<ProviderGrantResponse>()
         .map_err(|error| format!("could not decode translation artifact: {error}"))
 }
 

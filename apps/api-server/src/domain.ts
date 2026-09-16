@@ -101,12 +101,12 @@ export function resolveGameReleaseFromReleases(
   gameFingerprint: string | undefined,
   userTier: SubscriptionTier,
   releases: readonly TranslationRelease[],
+  engine: "renpy" = "renpy",
 ): ReleaseSelection | null {
   const game = demoGames.find((candidate) => candidate.id === gameId);
-  if (!game) return null;
   return selectLatestPublishedRelease({
     game_id: gameId,
-    engine: game.engine,
+    engine: game?.engine ?? engine,
     game_version: gameVersion,
     game_fingerprint: gameFingerprint,
     user_tier: userTier,

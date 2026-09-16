@@ -26,6 +26,21 @@ describe("catalog, sources, reports, and chat API", () => {
     expect(sources.json().sources).toEqual([expect.objectContaining({ id: "source-aurora-official", status: "approved" })]);
   });
 
+  it("filters the dynamic catalog by the signed-in account tier", async () => {
+    const publicCatalog = await app.inject({ method: "GET", url: "/catalog" });
+    expect(publicCatalog.json().games).toEqual(expect.arrayContaining([expect.objectContaining({ id: "game-aurora" })]));
+    expect(publicCatalog.json().games).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: "game-afterlight" })]));
+
+    const vip = await login("demo@lumatl.local", "demo-password", "catalog-vip-device");
+    const vipCatalog = await app.inject({ method: "GET", url: "/catalog", headers: { authorization: `Bearer ${vip.access_token}` } });
+    expect(vipCatalog.json().games).toEqual(expect.arrayContaining([expect.objectContaining({ id: "game-afterlight" })]));
+    expect(vipCatalog.json().games).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: "game-velvet" })]));
+
+    const premium = await login("admin@lumatl.local", "admin-password", "catalog-premium-device");
+    const premiumCatalog = await app.inject({ method: "GET", url: "/catalog", headers: { authorization: `Bearer ${premium.access_token}` } });
+    expect(premiumCatalog.json().games).toEqual(expect.arrayContaining([expect.objectContaining({ id: "game-velvet" })]));
+  });
+
   it("keeps publisher source proposals pending until an admin approves them", async () => {
     const publisher = await login("publisher@lumatl.local", "publisher-password", "publisher-source-device");
     const proposed = await app.inject({
@@ -49,6 +64,61 @@ describe("catalog, sources, reports, and chat API", () => {
     });
     expect(approved.statusCode).toBe(200);
     expect(approved.json().source.status).toBe("approved");
+  });
+
+  it("lets admins add a category and publish a catalog entry without a launcher update", async () => {
+    const admin = await login("admin@lumatl.local", "admin-password", "catalog-admin-device");
+    const category = await app.inject({
+      method: "POST",
+      url: "/admin/categories",
+      headers: { authorization: `Bearer ${admin.access_token}` },
+      payload: { slug: "interactive-fiction", name: "Interactive fiction", sort_order: 70 },
+    });
+    expect(category.statusCode).toBe(201);
+    const game = await app.inject({
+      method: "POST",
+      url: "/admin/games",
+      headers: { authorization: `Bearer ${admin.access_token}` },
+      payload: { slug: "new-dynamic-title", title: "New Dynamic Title", engine: "renpy", subscription_tier: "free", category_ids: [category.json().category.id] },
+    });
+    expect(game.statusCode).toBe(201);
+    expect(game.json().game.status).toBe("draft");
+    const published = await app.inject({
+      method: "PATCH",
+      url: `/admin/games/${game.json().game.id}/status`,
+      headers: { authorization: `Bearer ${admin.access_token}` },
+      payload: { status: "published" },
+    });
+    expect(published.statusCode).toBe(200);
+    const catalog = await app.inject({ method: "GET", url: "/catalog" });
+    expect(catalog.json().games).toEqual(expect.arrayContaining([expect.objectContaining({ slug: "new-dynamic-title", genres: ["Interactive fiction"] })]));
+    const taxonomy = await app.inject({ method: "GET", url: "/catalog/taxonomy" });
+    expect(taxonomy.json().categories).toEqual(expect.arrayContaining([expect.objectContaining({ slug: "interactive-fiction" })]));
+  });
+
+  it("lets the super-admin manage partner roles and title scopes", async () => {
+    const superAdmin = await login("superadmin@lumatl.local", "superadmin-password", "partner-admin-device");
+    const grantedRole = await app.inject({
+      method: "PATCH",
+      url: "/admin/users/translator-aurora/roles/reviewer",
+      headers: { authorization: `Bearer ${superAdmin.access_token}` },
+      payload: { enabled: true },
+    });
+    expect(grantedRole.statusCode).toBe(200);
+    expect(grantedRole.json().user.roles).toContain("reviewer");
+
+    const grantedScope = await app.inject({
+      method: "PATCH",
+      url: "/admin/users/translator-aurora/title-scopes/game-afterlight",
+      headers: { authorization: `Bearer ${superAdmin.access_token}` },
+      payload: { enabled: true },
+    });
+    expect(grantedScope.statusCode).toBe(200);
+    expect(grantedScope.json().user.assigned_game_ids).toContain("game-afterlight");
+
+    const users = await app.inject({ method: "GET", url: "/admin/users", headers: { authorization: `Bearer ${superAdmin.access_token}` } });
+    expect(users.statusCode).toBe(200);
+    expect(users.json().users).toEqual(expect.arrayContaining([expect.objectContaining({ id: "translator-aurora", assigned_game_ids: expect.arrayContaining(["game-afterlight"]) })]));
   });
 
   it("creates an exact-version bug report and routes staff notifications", async () => {

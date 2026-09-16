@@ -106,7 +106,7 @@ export function logout(): void {
   localStorage.removeItem("lumatl.device_id");
 }
 
-export async function createLaunchSession(input: { gameId: string; gameVersion: string; fingerprint?: string }): Promise<{ session: LaunchSession; provider_session_token: string; release: { id: string }; online_check: { required: boolean; verified: boolean } }> {
+export async function createLaunchSession(input: { gameId: string; gameVersion: string; fingerprint?: string }): Promise<{ session: LaunchSession; release: { id: string }; online_check: { required: boolean; verified: boolean } }> {
   const token = localStorage.getItem("lumatl.access_token");
   const deviceId = localStorage.getItem("lumatl.device_id");
   if (!token || !deviceId) throw new Error("authentication_required");
@@ -117,19 +117,10 @@ export async function createLaunchSession(input: { gameId: string; gameVersion: 
   });
 }
 
-export async function startProvider(providerSessionToken: string, launchSessionId: string): Promise<{ pipe_name: string; protocol: number }> {
+export async function startProvider(launchSessionId: string, gamePath: string, executable: string): Promise<{ process_id: number; bootstrap_path: string }> {
   const accessToken = localStorage.getItem("lumatl.access_token");
   if (!accessToken) throw new Error("authentication_required");
-  return invoke("start_provider", { apiBaseUrl: apiBase, accessToken, launchSessionId, sessionToken: providerSessionToken });
-}
-
-export async function launchGame(input: { gamePath: string; executable: string; pipeName: string; sessionToken: string }): Promise<{ process_id: number; bootstrap_path: string }> {
-  return invoke("launch_game", {
-    gamePath: input.gamePath,
-    executable: input.executable,
-    pipeName: input.pipeName,
-    sessionToken: input.sessionToken,
-  });
+  return invoke("launch_translated_game", { apiBaseUrl: apiBase, accessToken, launchSessionId, gamePath, executable });
 }
 
 export async function submitBugReport(input: { gameId: string; gameVersion: string; releaseId?: string; title: string; description: string; diagnosticConsent: boolean }): Promise<BugReport> {

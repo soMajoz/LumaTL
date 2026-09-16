@@ -134,6 +134,15 @@ export function createAuthStore(): AuthStore {
     roles: ["admin"],
     assigned_game_ids: [],
   };
+  const superAdmin: AuthUserRecord = {
+    id: "user-super-admin",
+    email: "superadmin@lumatl.local",
+    password_hash: hashPassword("superadmin-password"),
+    subscription_tier: "premium",
+    subscription_status: "active",
+    roles: ["super_admin"],
+    assigned_game_ids: [],
+  };
   const publisher: AuthUserRecord = {
     id: "user-publisher",
     email: "publisher@lumatl.local",
@@ -143,8 +152,17 @@ export function createAuthStore(): AuthStore {
     roles: ["publisher"],
     assigned_game_ids: ["game-aurora"],
   };
+  const translator: AuthUserRecord = {
+    id: "translator-aurora",
+    email: "translator@lumatl.local",
+    password_hash: hashPassword("translator-password"),
+    subscription_tier: "vip",
+    subscription_status: "active",
+    roles: ["translator"],
+    assigned_game_ids: ["game-aurora"],
+  };
   return {
-    users: new Map([[user.id, user], [admin.id, admin], [publisher.id, publisher]]),
+    users: new Map([[user.id, user], [admin.id, admin], [superAdmin.id, superAdmin], [publisher.id, publisher], [translator.id, translator]]),
     devices: new Map(),
     refreshTokens: new Map(),
     launchSessions: new Map(),
@@ -253,6 +271,14 @@ export function createLaunchSession(
   store.launchSessions.set(session.id, session);
   store.providerTokenHashes.set(session.id, hashOpaqueToken(providerSessionToken));
   return { session, provider_session_token: providerSessionToken };
+}
+
+export function rotateProviderSessionToken(store: AuthStore, sessionId: string): string | null {
+  const session = store.launchSessions.get(sessionId);
+  if (!session || session.status !== "active" || Date.parse(session.expires_at) <= Date.now()) return null;
+  const providerSessionToken = `provider_${toBase64Url(randomBytes(32))}`;
+  store.providerTokenHashes.set(session.id, hashOpaqueToken(providerSessionToken));
+  return providerSessionToken;
 }
 
 export function closeLaunchSession(store: AuthStore, sessionId: string, userId: string, now = Date.now()): boolean {

@@ -47,4 +47,29 @@ describe("PostgreSQL migration runner", () => {
     await expect(applyMigrations(fake.client, apiMigrations.slice(0, 1), () => "CREATE TABLE demo (id TEXT);")).rejects.toThrow("database failure");
     expect(fake.queries).toContain("ROLLBACK");
   });
+
+  it("uses one connected client for pool-backed migration transactions", async () => {
+    const queries: string[] = [];
+    const connection = {
+      async query(text: string) {
+        queries.push(text);
+        return { rows: [] };
+      },
+      release() { queries.push("RELEASE"); },
+    };
+    const pool: MigrationClient = {
+      async query() { throw new Error("pool query should not be used when connect is available"); },
+      async connect() { return connection; },
+    };
+    await applyMigrations(pool, [{ id: "001", file: "001.sql" }], () => "CREATE TABLE demo (id TEXT);");
+    expect(queries).toEqual([
+      expect.stringContaining("CREATE TABLE IF NOT EXISTS schema_migrations"),
+      "SELECT id, checksum FROM schema_migrations ORDER BY id",
+      "BEGIN",
+      "CREATE TABLE demo (id TEXT);",
+      "INSERT INTO schema_migrations (id, checksum) VALUES ($1, $2)",
+      "COMMIT",
+      "RELEASE",
+    ]);
+  });
 });

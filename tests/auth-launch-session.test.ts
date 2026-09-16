@@ -45,26 +45,29 @@ describe("authenticated launch sessions", () => {
     expect(launch.statusCode).toBe(201);
     expect(launch.json()).toMatchObject({
       session: { game_id: "game-aurora", release_id: "aurora-v3-latest", status: "active" },
-      provider_session_token: expect.stringMatching(/^provider_/),
       online_check: { required: true, verified: true },
     });
+    expect(launch.json().provider_session_token).toBeUndefined();
     expect(launch.json().session.provider_session_token).toBeUndefined();
 
     const artifact = await app.inject({
       method: "POST",
-      url: `/launch-sessions/${launch.json().session.id}/artifact`,
+      url: `/launch-sessions/${launch.json().session.id}/provider-grant`,
       headers: { authorization: `Bearer ${credentials.access_token}` },
     });
     expect(artifact.statusCode).toBe(200);
-    expect(artifact.json().provider_artifact).toMatchObject({
+    expect(artifact.json()).toMatchObject({
+      provider_session_token: expect.stringMatching(/^provider_/),
+      provider_artifact: {
       payload: { algorithm: "aes-256-gcm" },
       ciphertext_base64: expect.any(String),
       key_base64: expect.any(String),
+      },
     });
 
     const replay = await app.inject({
       method: "POST",
-      url: `/launch-sessions/${launch.json().session.id}/artifact`,
+      url: `/launch-sessions/${launch.json().session.id}/provider-grant`,
       headers: { authorization: `Bearer ${credentials.access_token}` },
     });
     expect(replay.statusCode).toBe(409);

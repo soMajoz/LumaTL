@@ -275,17 +275,6 @@ fn device_fingerprint() -> String {
     "lumatl-device-".to_string() + &format!("{:016x}", hasher.finish())
 }
 
-#[tauri::command]
-fn start_provider(
-    api_base_url: String,
-    access_token: String,
-    launch_session_id: String,
-    session_token: String,
-) -> Result<provider::ProviderHandle, String> {
-    let artifact = provider::fetch_artifact(&api_base_url, &access_token, &launch_session_id)?;
-    provider::start(session_token, artifact)
-}
-
 #[derive(Serialize)]
 struct GameLaunchHandle {
     process_id: u32,
@@ -314,8 +303,7 @@ fn canonicalize_launch_target(
     Ok((canonical_root, canonical_executable))
 }
 
-#[tauri::command]
-fn launch_game(
+fn launch_game_internal(
     game_path: String,
     executable: String,
     pipe_name: String,
@@ -367,6 +355,27 @@ fn launch_game(
     })
 }
 
+#[tauri::command]
+fn launch_translated_game(
+    api_base_url: String,
+    access_token: String,
+    launch_session_id: String,
+    game_path: String,
+    executable: String,
+) -> Result<GameLaunchHandle, String> {
+    let grant = provider::fetch_provider_grant(&api_base_url, &access_token, &launch_session_id)?;
+    let provider = provider::start(
+        grant.provider_session_token.clone(),
+        grant.provider_artifact,
+    )?;
+    launch_game_internal(
+        game_path,
+        executable,
+        provider.pipe_name,
+        grant.provider_session_token,
+    )
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -375,8 +384,7 @@ pub fn run() {
             discover_game_candidates,
             verify_game_folder,
             device_fingerprint,
-            start_provider,
-            launch_game
+            launch_translated_game
         ])
         .run(tauri::generate_context!())
         .expect("error while running LumaTL");

@@ -12,8 +12,8 @@ Fixed decisions:
 - Loader never downloads original game files.
 - MVP should connect translation during game launch and avoid unpacking translation files into the game folder.
 - Runtime strategy: local memory/runtime provider.
-- Current bridge: temporary localhost HTTP bridge.
-- Production bridge to implement next: Windows named pipe.
+- Current bridge: Windows Named Pipe provider with a native-only provider grant.
+- Remaining runtime work: real object storage/KMS, signed updates, launch lease and end-to-end Ren'Py QA.
 - Visual language: premium private catalog, dark ink background, pale text, luminous cyan, warm gold, restrained coral, moon/orbit/glyph associations.
 - First loader screen after login: library/catalog.
 
@@ -77,8 +77,9 @@ GET  /catalog
 GET  /games/:id
 GET  /updates/loader
 POST /launch-sessions
-POST /launch-sessions/:id/artifact
+POST /launch-sessions/:id/provider-grant
 POST /launch-sessions/:id/close
+POST /releases/:id/artifact
 GET  /catalog/taxonomy
 GET  /games/:id/sources
 POST /games/:id/sources
@@ -89,21 +90,27 @@ GET  /chat/threads
 POST /chat/threads
 GET  /chat/threads/:id/messages
 POST /chat/threads/:id/messages
+GET  /admin/users
+PATCH /admin/users/:id/roles/:role
+PATCH /admin/users/:id/title-scopes/:gameId
+GET  /release-archives
+POST /release-archives/:id/purge
+POST /releases/:id/artifact
 ```
 
-The shared domain layer contains a deterministic release resolver and the demo API exposes `GET /games/:id/translation?version=...`. It selects the newest active published release for the exact detected game version, ignores draft/archived/withdrawn releases and releases above the user's tier, and never substitutes a nearby version. `POST /auth/login` now uses scrypt password verification, issues a signed short-lived access token and refresh token, and binds the session to a device fingerprint. `POST /launch-sessions` performs the online entitlement/device/version check on every translated launch and creates a short-lived launch session. The current store is in-memory for development; PostgreSQL migrations `001_release_workflow.sql`, `002_auth_device_launch.sql`, and `003_catalog_support_chat.sql` define persistent users, roles, releases, approvals, devices, subscriptions, refresh tokens, launch sessions, sources, bug reports, notifications, and chat records.
+The shared domain layer contains a deterministic release resolver and the demo API exposes `GET /games/:id/translation?version=...`. It selects the newest active published release for the exact detected game version, ignores draft/archived/withdrawn releases and releases above the user's tier, and never substitutes a nearby version. `POST /auth/login` uses scrypt password verification, issues signed short-lived access/refresh tokens, and binds the session to a device fingerprint. `POST /launch-sessions` performs the online entitlement/device/version check on every translated launch and creates a short-lived launch session. No-database tests use in-memory fixtures; PostgreSQL migrations `001_release_workflow.sql` through `006_staff_title_scopes.sql` define persistent users, roles, releases, approvals, devices, subscriptions, refresh tokens, launch sessions, sources, bug reports, notifications, chat records, catalog metadata, archive snapshots, artifact claim state, and staff title scopes.
 
-The API uses demo auth/support data when no database is configured. It now has a PostgreSQL pool factory, checksum-protected transactional migration runner, normalized release/auth/support repositories and audit repository. With `DATABASE_URL`, migrations run before the server starts, users/roles/scopes/devices/refresh hashes/launch sessions, releases/approvals, sources/bug reports/notifications and chat threads/messages are loaded from PostgreSQL, and their mutations use parameterized repository writes; without it, tests use deterministic demo fixtures. The release workflow API supports title-scoped publisher uploads, submit-for-review, admin approval, publish, withdraw, archive, restore, and pending approval decisions. Publisher publication/destructive operations become `ApprovalRequest` records; there is no physical release delete endpoint. S3 signed URLs, billing, and KMS-backed key delivery are still pending.
+The API uses demo data only when no database is configured. It has a PostgreSQL pool factory, checksum-protected transactional migration runner, normalized release/auth/support/catalog repositories and audit repository. With `DATABASE_URL`, migrations run before the server starts, users/roles/scopes/devices/refresh hashes/launch sessions, releases/approvals, sources/bug reports/notifications, catalog metadata and chat threads/messages are loaded from PostgreSQL, and their mutations use parameterized repository writes; provider grants are atomically claimed in PostgreSQL. Staff title scopes support translator/publisher/reviewer roles, and admin endpoints manage role/scope changes with audit events. The release workflow supports title-scoped uploads, artifact validation, review, publication, withdrawal, archive browsing and super-admin purge. Publisher publication/destructive operations become `ApprovalRequest` records; there is no physical release delete endpoint. S3/KMS and billing remain deployment integrations.
 
-The package builder has RSA-SHA256 manifest signing, SHA-256 file hashing, AES-256-GCM payload encryption/decryption helpers and manifest writing. The Ren'Py bootstrap now speaks the versioned authenticated newline JSON protocol over a Windows Named Pipe. The Tauri shell fetches a one-time artifact natively, validates/decrypts its payload in memory, starts the provider, injects a temporary bootstrap into `game/`, launches the verified executable, and removes the bootstrap after exit. The current server artifact map is a development fixture; full uploaded archive storage, server-side envelope/KMS key management and S3 delivery are not implemented yet.
+The package builder has RSA-SHA256 manifest signing/verification, SHA-256 file hashing, AES-256-GCM payload encryption/decryption and DEK envelope wrapping helpers. Publishers/admins can upload a scoped manifest/ciphertext/data-key release artifact; API validation checks game/version/tier, manifest paths/signature when configured, ciphertext size/hash and GCM authentication, then stores ciphertext plus wrapped DEK. The Ren'Py bootstrap speaks the versioned authenticated newline JSON protocol over a Windows Named Pipe. The Tauri shell makes the one-time provider-grant request, receives per-launch ephemeral ciphertext/key outside React, validates/decrypts in memory, starts the provider, injects a temporary bootstrap into `game/`, launches the verified executable, and removes the bootstrap after exit. Production still needs S3-compatible object storage/KMS integration and signed update delivery.
 
 ## Verification
 
 Last test run:
 
 ```text
-Test Files  15 passed (15)
-Tests       49 passed (49)
+Test Files  18 passed (18)
+Tests       60 passed (60)
 ```
 
 Successful builds: desktop Vite, Tauri release, website, admin panel, API TypeScript, Ren'Py inspector and package-builder.
@@ -137,18 +144,16 @@ pnpm --filter @lumatl/desktop-loader tauri:build
 
 ## Next priorities
 
-1. Replace the in-memory auth/support stores with PostgreSQL repositories behind the current contracts, including token revocation, device limits, outbox delivery, and audit writes.
-2. Add persistent game/version/install repositories and replace remaining demo catalog data when deployment credentials are available.
-3. Add platform-aware game discovery and verified installation registration in the launcher.
-4. Replace the development artifact fixture with uploaded encrypted archives, manifest signature verification, server-side envelope/KMS key delivery and S3-compatible signed URLs without writing decrypted files into the game folder.
-5. Add a real Ren'Py fixture and end-to-end launch with translation.
-7. Add S3-compatible storage and short-lived signed URLs.
-8. Add billing abstraction and webhook handling.
-9. Complete admin creation/upload/publish/archive/restore flow.
-10. Add rollback journal, persistent chat/bug-report workflows and crash-safe provider lifecycle.
-11. Run visual QA at desktop 1366x768/1920x1080 and mobile widths.
+1. Replace the remaining no-database fallback path in deployed environments with provisioned PostgreSQL and add token revocation/device limits/outbox delivery.
+2. Replace the local artifact repository with S3-compatible object storage and KMS-backed envelope-key rotation.
+3. Add signed launcher/adapter updates, adapter registry/version negotiation, and a real Ren'Py fixture.
+4. Add persistent game installation records and more platform discovery providers.
+5. Add billing abstraction and webhook handling.
+6. Complete admin upload UI for manifest/ciphertext/data-key ingestion and release validation status.
+7. Add crash-safe launch journal, provider lease/heartbeat, zeroization/cleanup and end-to-end game-process tests.
+8. Run visual QA at desktop 1366x768/1920x1080 and mobile widths.
 
-Ren'Py discovery foundation is now implemented in `packages/renpy-adapter`: bounded one-level candidate discovery, version marker detection, stable folder fingerprinting, and explicit manual-path verification. The Tauri shell/UI still needs to expose the native discovery and confirmation flow.
+Ren'Py discovery foundation is implemented in `packages/renpy-adapter`: bounded one-level candidate discovery, version marker detection, stable folder fingerprinting, explicit manual-path verification, temporary bootstrap injection and cleanup. The Tauri shell exposes discovery, confirmation and native translated launch; full real-game fixture QA remains.
 
 ## Prompt for the next chat
 

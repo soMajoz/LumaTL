@@ -1,4 +1,4 @@
-import type { ReleaseApprovalRequest, TranslationRelease } from "@lumatl/shared-types";
+import type { ReleaseApprovalRequest, TranslationRelease, TranslationReleaseArchive } from "@lumatl/shared-types";
 
 export type ReleaseRepositoryClient = {
   query(text: string, values?: readonly unknown[]): Promise<{ rows: readonly Record<string, unknown>[] }>;
@@ -67,6 +67,51 @@ export async function updateReleaseStatus(client: ReleaseRepositoryClient, relea
   await client.query(
     `UPDATE translation_releases SET status = $1, published_at = $2, updated_at = NOW() WHERE id = $3`,
     [release.status, release.published_at, release.id],
+  );
+}
+
+export async function loadReleaseArchives(client: ReleaseRepositoryClient): Promise<TranslationReleaseArchive[]> {
+  const result = await client.query(
+    `SELECT id, release_id, snapshot, archived_by, reason, archived_at, purged_at, purged_by
+       FROM translation_release_archive
+      WHERE purged_at IS NULL
+      ORDER BY archived_at DESC, id ASC`,
+  );
+  return result.rows.map((row) => ({
+    id: String(row.id),
+    release_id: String(row.release_id),
+    snapshot: row.snapshot as TranslationRelease,
+    archived_by: String(row.archived_by),
+    reason: row.reason ? String(row.reason) : undefined,
+    archived_at: new Date(String(row.archived_at)).toISOString(),
+    purged_at: row.purged_at ? new Date(String(row.purged_at)).toISOString() : undefined,
+    purged_by: row.purged_by ? String(row.purged_by) : undefined,
+  }));
+}
+
+export async function insertReleaseArchive(
+  client: ReleaseRepositoryClient,
+  archive: TranslationReleaseArchive,
+): Promise<void> {
+  await client.query(
+    `INSERT INTO translation_release_archive
+      (id, release_id, snapshot, archived_by, reason, archived_at)
+     VALUES ($1, $2, $3::jsonb, $4, $5, $6)
+     ON CONFLICT (release_id) WHERE purged_at IS NULL DO NOTHING`,
+    [archive.id, archive.release_id, JSON.stringify(archive.snapshot), archive.archived_by, archive.reason ?? null, archive.archived_at],
+  );
+}
+
+export async function purgeReleaseArchive(
+  client: ReleaseRepositoryClient,
+  archiveId: string,
+  purgedBy: string,
+  purgedAt: string,
+): Promise<void> {
+  await client.query(
+    `DELETE FROM translation_release_archive
+      WHERE id = $1 AND purged_at IS NULL`,
+    [archiveId],
   );
 }
 

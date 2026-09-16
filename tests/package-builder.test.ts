@@ -1,6 +1,6 @@
-import { randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { decryptPayload, encryptPayload } from "../tools/package-builder/src/index";
+import { decryptPayload, encryptPayload, signManifest, unwrapDataKey, verifyManifestSignature, wrapDataKey } from "../tools/package-builder/src/index";
 import { validateManifest } from "@lumatl/shared-types";
 
 const base = {
@@ -27,5 +27,20 @@ describe("manifest validation", () => {
 
   it("rejects invalid encryption key lengths", () => {
     expect(() => encryptPayload(Buffer.from("content"), randomBytes(16))).toThrow("32-byte");
+  });
+
+  it("wraps the per-release data key without storing it in the payload", () => {
+    const dataKey = randomBytes(32);
+    const masterKey = randomBytes(32);
+    const envelope = wrapDataKey(dataKey, masterKey);
+    expect(envelope.ciphertext_base64).not.toBe("");
+    expect(unwrapDataKey(envelope, masterKey)).toEqual(dataKey);
+  });
+
+  it("verifies the signed manifest before an artifact is accepted", () => {
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const signed = signManifest(base, privateKey.export({ type: "pkcs8", format: "pem" }).toString());
+    expect(verifyManifestSignature(signed, publicKey.export({ type: "spki", format: "pem" }).toString())).toBe(true);
+    expect(verifyManifestSignature({ ...signed, package_id: "tampered" }, publicKey.export({ type: "spki", format: "pem" }).toString())).toBe(false);
   });
 });

@@ -4,73 +4,193 @@ import { Archive, BookOpen, Check, ChevronRight, CircleUserRound, FileCheck2, La
 import { useEffect, useMemo, useState } from "react";
 
 type Release = { id: string; game_id: string; translation_version: string; tier: string; status: string; published_at: string | null; created_by: string };
-type ApprovalRequest = { id: string; release_id: string; game_id: string; kind: string; requested_by: string; status: string; created_at?: string };
+type ApprovalRequest = { id: string; release_id: string; game_id: string; kind: string; requested_by: string; status: string };
+type BugReport = { id: string; game_id: string; game_version: string; title: string; status: string; created_at: string };
+type Notification = { user_id: string; kind: string; game_id: string; report_id: string };
+type CatalogGame = { id: string; title: string; slug: string; engine?: string };
+type ReleaseArchive = { id: string; release_id: string; archived_by: string; archived_at: string; reason?: string };
+type AdminUser = { roles: string[] };
+type PartnerUser = { id: string; email: string; roles: string[]; assigned_game_ids: string[]; subscription_tier: string; subscription_status: string };
 
 const apiBase = process.env.NEXT_PUBLIC_LUMATL_API_URL ?? "http://127.0.0.1:4317";
-const titleNames: Record<string, string> = { "game-aurora": "Aurora Letters", "game-afterlight": "Afterlight Protocol", "game-velvet": "Velvet Season" };
 
 async function request<T>(path: string, token: string, options: RequestInit = {}): Promise<T> {
-  const response = await fetch(`${apiBase}${path}`, { ...options, headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...(options.headers ?? {}) } });
+  const requestOptions = {
+    ...options,
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...(options.headers ?? {}) },
+  };
+  let response = await fetch(`${apiBase}${path}`, requestOptions);
+  if (response.status === 401 && path !== "/auth/refresh") {
+    const refreshToken = localStorage.getItem("lumatl.admin_refresh_token");
+    if (refreshToken) {
+      const refreshed = await fetch(`${apiBase}/auth/refresh`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ refresh_token: refreshToken }) });
+      if (refreshed.ok) {
+        const next = await refreshed.json() as { access_token: string };
+        localStorage.setItem("lumatl.admin_access_token", next.access_token);
+        const headers = new Headers(requestOptions.headers);
+        headers.set("authorization", `Bearer ${next.access_token}`);
+        response = await fetch(`${apiBase}${path}`, { ...requestOptions, headers });
+      }
+    }
+  }
   if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? `API ${response.status}`);
   return response.json() as Promise<T>;
 }
 
 export default function Admin() {
   const [token, setToken] = useState<string | null>(null);
+  const [user, setUser] = useState<AdminUser>({ roles: [] });
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loginError, setLoginError] = useState("");
   const [releases, setReleases] = useState<Release[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  const [bugReports, setBugReports] = useState<BugReport[]>([]);
+  const [notifications, setNotifications] = useState<Notification[]>([]);
+  const [games, setGames] = useState<CatalogGame[]>([]);
+  const [archives, setArchives] = useState<ReleaseArchive[]>([]);
+  const [partners, setPartners] = useState<PartnerUser[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => { setToken(localStorage.getItem("lumatl.admin_access_token")); }, []);
+
   const load = async (accessToken: string) => {
     setLoading(true);
     setError("");
     try {
-      const [releaseData, approvalData] = await Promise.all([
+      const [me, releaseData, approvalData, reportData, notificationData, catalogData, archiveData, userData] = await Promise.all([
+        request<AdminUser>("/me", accessToken),
         request<{ releases: Release[] }>("/releases", accessToken),
         request<{ approval_requests: ApprovalRequest[] }>("/approval-requests", accessToken),
+        request<{ bug_reports: BugReport[] }>("/admin/bug-reports", accessToken),
+        request<{ notifications: Notification[] }>("/admin/notifications", accessToken),
+        request<{ games: CatalogGame[] }>("/admin/catalog", accessToken),
+        request<{ archives: ReleaseArchive[] }>("/release-archives", accessToken),
+        request<{ users: PartnerUser[] }>("/admin/users", accessToken),
       ]);
+      setUser(me);
       setReleases(releaseData.releases);
       setApprovals(approvalData.approval_requests);
+      setBugReports(reportData.bug_reports);
+      setNotifications(notificationData.notifications);
+      setGames(catalogData.games);
+      setArchives(archiveData.archives);
+      setPartners(userData.users);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not load control room.");
     } finally {
       setLoading(false);
     }
   };
+
   useEffect(() => { if (token) void load(token); }, [token]);
 
   const signIn = async (event: React.FormEvent) => {
     event.preventDefault();
     setLoginError("");
     try {
-      const response = await fetch(`${apiBase}/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password, device_name: "LumaTL control room", device_fingerprint: `admin-panel-${email}` }) });
+      const response = await fetch(`${apiBase}/auth/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email, password, device_name: "LumaTL control room", device_fingerprint: `admin-panel-${email}` }),
+      });
       if (!response.ok) throw new Error("invalid_credentials");
-      const data = await response.json() as { access_token: string };
+      const data = await response.json() as { access_token: string; refresh_token: string };
       localStorage.setItem("lumatl.admin_access_token", data.access_token);
+      localStorage.setItem("lumatl.admin_refresh_token", data.refresh_token);
       setToken(data.access_token);
     } catch {
       setLoginError("Sign in with an admin or super-admin account.");
     }
   };
+
+  const reload = async () => { if (token) await load(token); };
   const decide = async (approval: ApprovalRequest, decision: "approve" | "reject") => {
     if (!token) return;
     await request(`/approval-requests/${approval.id}/decide`, token, { method: "POST", body: JSON.stringify({ decision }) });
-    await load(token);
+    await reload();
   };
   const directApprove = async (release: Release) => {
     if (!token) return;
     await request(`/releases/${release.id}/actions`, token, { method: "POST", body: JSON.stringify({ action: "approve" }) });
-    await load(token);
+    await reload();
   };
+  const purgeArchive = async (archive: ReleaseArchive) => {
+    if (!token || !user.roles.includes("super_admin")) return;
+    if (!window.confirm("Permanently remove this archived snapshot? The audit event remains.")) return;
+    await request(`/release-archives/${archive.id}/purge`, token, { method: "POST" });
+    await reload();
+  };
+  const toggleRole = async (partner: PartnerUser, role: string) => {
+    if (!token || !user.roles.includes("super_admin")) return;
+    await request(`/admin/users/${partner.id}/roles/${role}`, token, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled: !partner.roles.includes(role) }),
+    });
+    await reload();
+  };
+  const toggleScope = async (partner: PartnerUser, gameId: string, role: string) => {
+    if (!token || (!user.roles.includes("admin") && !user.roles.includes("super_admin"))) return;
+    await request(`/admin/users/${partner.id}/title-scopes/${gameId}`, token, {
+      method: "PATCH",
+      body: JSON.stringify({ role, enabled: !partner.assigned_game_ids.includes(gameId) }),
+    });
+    await reload();
+  };
+
   const pendingApprovals = useMemo(() => approvals.filter((approval) => approval.status === "pending"), [approvals]);
+  const gameName = (gameId: string) => games.find((game) => game.id === gameId)?.title ?? gameId;
   if (!token) return <LoginView email={email} password={password} error={loginError} onEmail={setEmail} onPassword={setPassword} onSubmit={signIn} />;
 
-  return <div className="admin-shell"><aside><div className="admin-brand"><span>◌</span><b>Luma<span>TL</span></b><small>control room</small></div><p className="admin-label">Overview</p><AdminNav icon={<LayoutDashboard size={16} />} text="Dashboard" active /><AdminNav icon={<BookOpen size={16} />} text="Games" /><AdminNav icon={<Package size={16} />} text="Translation packages" /><AdminNav icon={<Users size={16} />} text="Users & subscriptions" /><p className="admin-label second">System</p><AdminNav icon={<Archive size={16} />} text="Release archive" /><AdminNav icon={<Settings size={16} />} text="Settings" /><div className="admin-user"><CircleUserRound size={20} /><span><b>Authenticated admin</b><small>Approval authority</small></span><ChevronRight size={14} /></div></aside><main><header><div><span className="crumb">LumaTL / Control room</span><h1>Release control room.</h1></div><div className="admin-header-right"><button className="search-button"><Search size={16} />Search</button><div className="admin-avatar">AA</div></div></header><div className="admin-content"><div className="dashboard-heading"><div><p className="eyebrow">Approval overview</p><h2>Translation packages</h2></div><button className="create-button"><Plus size={16} />New package</button></div><div className="stats"><Stat label="Visible releases" value={String(releases.length)} change={loading ? "Refreshing" : "Live from API"} /><Stat label="Pending approvals" value={String(pendingApprovals.length).padStart(2, "0")} change={pendingApprovals.length ? "Needs attention" : "All clear"} warn={pendingApprovals.length > 0} /><Stat label="Archive policy" value="Soft" change="Publisher delete disabled" /></div>{error && <p className="control-error">{error}</p>}<section className="table-section"><div className="table-heading"><div><h3>Recent releases</h3><span>Immutable artifacts and auditable statuses</span></div><button className="filter-button">All statuses⌄</button></div><table><thead><tr><th>Package</th><th>Tier</th><th>Status</th><th>Published</th><th>Action</th></tr></thead><tbody>{releases.map((release) => <tr key={release.id}><td><div className="package-name"><div className="package-icon">{(titleNames[release.game_id] ?? release.game_id).slice(0, 2).toUpperCase()}</div><span><b>{titleNames[release.game_id] ?? release.game_id}</b><small>Ren'Py · translation {release.translation_version}</small></span></div></td><td><span className={`admin-tier ${release.tier}`}>{release.tier}</span></td><td><span className={`status ${release.status}`}><i />{release.status.replaceAll("_", " ")}</span></td><td className="date">{release.published_at ? new Date(release.published_at).toLocaleDateString() : "—"}</td><td>{release.status === "pending_review" ? <button className="approve-button" onClick={() => void directApprove(release)}><Check size={13} />Approve</button> : <span className="date">Audited</span>}</td></tr>)}</tbody></table></section><section className="approval-section"><div className="table-heading"><div><h3>Pending approval requests</h3><span>Publisher actions require an independent admin decision</span></div><FileCheck2 size={18} /></div>{pendingApprovals.length ? pendingApprovals.map((approval) => <div className="approval-row" key={approval.id}><span><b>{approval.kind.replaceAll("_", " ")}</b><small>{titleNames[approval.game_id] ?? approval.game_id} · requested by {approval.requested_by}</small></span><div><button className="approve-button" onClick={() => void decide(approval, "approve")}><Check size={13} />Approve</button><button className="reject-button" onClick={() => void decide(approval, "reject")}><X size={13} />Reject</button></div></div>) : <p className="empty-state">No pending requests. Every destructive action remains recoverable in the archive.</p>}</section></div></main></div>;
+  return (
+    <div className="admin-shell">
+      <aside>
+        <div className="admin-brand"><span>◌</span><b>Luma<span>TL</span></b><small>control room</small></div>
+        <p className="admin-label">Overview</p>
+        <AdminNav icon={<LayoutDashboard size={16} />} text="Dashboard" active />
+        <AdminNav icon={<BookOpen size={16} />} text="Games" />
+        <AdminNav icon={<Package size={16} />} text="Translation packages" />
+        <AdminNav icon={<Users size={16} />} text="Users & subscriptions" />
+        <p className="admin-label second">System</p>
+        <AdminNav icon={<Archive size={16} />} text="Release archive" />
+        <AdminNav icon={<Settings size={16} />} text="Settings" />
+        <div className="admin-user"><CircleUserRound size={20} /><span><b>Authenticated admin</b><small>{user.roles.join(", ") || "approval authority"}</small></span><ChevronRight size={14} /></div>
+      </aside>
+      <main>
+        <header><div><span className="crumb">LumaTL / Control room</span><h1>Release control room.</h1></div><div className="admin-header-right"><button className="search-button"><Search size={16} />Search</button><div className="admin-avatar">AA</div></div></header>
+        <div className="admin-content">
+          <div className="dashboard-heading"><div><p className="eyebrow">Approval overview</p><h2>Translation packages</h2></div><button className="create-button"><Plus size={16} />New package</button></div>
+          <div className="stats">
+            <Stat label="Visible releases" value={String(releases.length)} change={loading ? "Refreshing" : "Live from API"} />
+            <Stat label="Pending approvals" value={String(pendingApprovals.length).padStart(2, "0")} change={pendingApprovals.length ? "Needs attention" : "All clear"} warn={pendingApprovals.length > 0} />
+            <Stat label="Operational events" value={String(notifications.length).padStart(2, "0")} change={`${bugReports.length} bug report(s)`} warn={bugReports.some((report) => report.status === "new")} />
+          </div>
+          {error && <p className="control-error">{error}</p>}
+          <section className="table-section">
+            <div className="table-heading"><div><h3>Recent releases</h3><span>Immutable artifacts and auditable statuses</span></div><button className="filter-button">All statuses⌄</button></div>
+            <table><thead><tr><th>Package</th><th>Tier</th><th>Status</th><th>Published</th><th>Action</th></tr></thead><tbody>
+              {releases.map((release) => <tr key={release.id}><td><div className="package-name"><div className="package-icon">{gameName(release.game_id).slice(0, 2).toUpperCase()}</div><span><b>{gameName(release.game_id)}</b><small>{release.translation_version}</small></span></div></td><td><span className={`admin-tier ${release.tier}`}>{release.tier}</span></td><td><span className={`status ${release.status}`}><i />{release.status.replaceAll("_", " ")}</span></td><td className="date">{release.published_at ? new Date(release.published_at).toLocaleDateString() : "—"}</td><td>{release.status === "pending_review" ? <button className="approve-button" onClick={() => void directApprove(release)}><Check size={13} />Approve</button> : <span className="date">Audited</span>}</td></tr>)}
+            </tbody></table>
+          </section>
+          <section className="approval-section"><div className="table-heading"><div><h3>Pending approval requests</h3><span>Publisher actions require an independent admin decision</span></div><FileCheck2 size={18} /></div>
+            {pendingApprovals.length ? pendingApprovals.map((approval) => <div className="approval-row" key={approval.id}><span><b>{approval.kind.replaceAll("_", " ")}</b><small>{gameName(approval.game_id)} · requested by {approval.requested_by}</small></span><div><button className="approve-button" onClick={() => void decide(approval, "approve")}><Check size={13} />Approve</button><button className="reject-button" onClick={() => void decide(approval, "reject")}><X size={13} />Reject</button></div></div>) : <p className="empty-state">No pending requests. Every destructive action remains recoverable in the archive.</p>}
+          </section>
+          <section className="approval-section"><div className="table-heading"><div><h3>Title operations</h3><span>Bug reports and routed translator notifications</span></div><Users size={18} /></div>
+            {bugReports.slice(0, 8).map((report) => <div className="approval-row" key={report.id}><span><b>{report.title}</b><small>{gameName(report.game_id)} · game version {report.game_version} · {report.status}</small></span><span className="date">{new Date(report.created_at).toLocaleDateString()}</span></div>)}
+            {!bugReports.length && <p className="empty-state">No bug reports for visible titles.</p>}
+          </section>
+          <section className="approval-section"><div className="table-heading"><div><h3>Release archive</h3><span>Archived variants stay recoverable until super-admin purge</span></div><Archive size={18} /></div>
+            {archives.length ? archives.slice(0, 12).map((archive) => <div className="approval-row" key={archive.id}><span><b>{gameName(releases.find((release) => release.id === archive.release_id)?.game_id ?? archive.release_id)}</b><small>{new Date(archive.archived_at).toLocaleDateString()} · by {archive.archived_by}{archive.reason ? ` · ${archive.reason}` : ""}</small></span>{user.roles.includes("super_admin") ? <button className="reject-button" onClick={() => void purgeArchive(archive)}><X size={13} />Purge</button> : <span className="date">Soft archive</span>}</div>) : <p className="empty-state">No archived release snapshots.</p>}
+          </section>
+          <section className="approval-section"><div className="table-heading"><div><h3>Partner access</h3><span>Roles and title scopes are auditable and reversible</span></div><Users size={18} /></div>
+            {partners.filter((partner) => partner.roles.some((role) => ["translator", "publisher", "reviewer"].includes(role))).map((partner) => <div className="approval-row" key={partner.id}><span><b>{partner.email}</b><small>{partner.roles.join(", ")} · {partner.assigned_game_ids.length} assigned title(s)</small></span><div className="partner-actions">{user.roles.includes("super_admin") && <button className="filter-button" onClick={() => void toggleRole(partner, "reviewer")}>{partner.roles.includes("reviewer") ? "Revoke reviewer" : "Grant reviewer"}</button>}{games.slice(0, 3).map((game) => <button className="filter-button" key={game.id} onClick={() => void toggleScope(partner, game.id, partner.roles.includes("translator") ? "translator" : "publisher")}>{partner.assigned_game_ids.includes(game.id) ? `Revoke ${game.title}` : `Assign ${game.title}`}</button>)}</div></div>)}
+            {!partners.some((partner) => partner.roles.some((role) => ["translator", "publisher", "reviewer"].includes(role))) && <p className="empty-state">No assigned partner accounts.</p>}
+          </section>
+        </div>
+      </main>
+    </div>
+  );
 }
 
 function LoginView({ email, password, error, onEmail, onPassword, onSubmit }: { email: string; password: string; error: string; onEmail: (value: string) => void; onPassword: (value: string) => void; onSubmit: (event: React.FormEvent) => void }) {

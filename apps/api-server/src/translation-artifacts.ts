@@ -1,11 +1,135 @@
-import { createCipheriv, createHash, randomBytes } from "node:crypto";
-import type { ProviderArtifactGrant, TranslationPayload } from "@lumatl/shared-types";
+import { randomBytes } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { normalizeGameVersion, type ProviderArtifactGrant, type TranslationPackageManifest, type TranslationPayload } from "@lumatl/shared-types";
+import { decryptPayload, encryptPayload, unwrapDataKey, wrapDataKey } from "../../../tools/package-builder/src/index.js";
 
-type TranslationTable = Record<string, string>;
+export type StoredTranslationArtifact = {
+  package_id: string;
+  manifest: TranslationPackageManifest;
+  ciphertext: Buffer;
+  data_key: Buffer;
+};
 
-// Development fixtures mirror the package ids in domain.ts. Production replaces
-// this map with encrypted object storage and a KMS-backed envelope key.
-const demoTranslationTables = new Map<string, TranslationTable>([
+export type TranslationArtifactRepository = {
+  get(packageId: string): Promise<StoredTranslationArtifact | null>;
+  put(input: { package_id: string; manifest: TranslationPackageManifest; ciphertext: Buffer; data_key: Buffer }): Promise<void>;
+};
+
+type PersistedArtifact = {
+  package_id: string;
+  manifest: TranslationPackageManifest;
+  ciphertext_base64: string;
+  key_envelope: TranslationPackageManifest["key_envelope"];
+};
+
+class MemoryArtifactRepository implements TranslationArtifactRepository {
+  private readonly records = new Map<string, StoredTranslationArtifact>();
+
+  async get(packageId: string): Promise<StoredTranslationArtifact | null> {
+    const record = this.records.get(packageId);
+    return record ? { ...record, ciphertext: Buffer.from(record.ciphertext), data_key: Buffer.from(record.data_key) } : null;
+  }
+
+  async put(input: { package_id: string; manifest: TranslationPackageManifest; ciphertext: Buffer; data_key: Buffer }): Promise<void> {
+    this.records.set(input.package_id, { ...input, ciphertext: Buffer.from(input.ciphertext), data_key: Buffer.from(input.data_key) });
+  }
+}
+
+class FileArtifactRepository implements TranslationArtifactRepository {
+  constructor(private readonly root: string, private readonly masterKey: Buffer) {}
+
+  private path(packageId: string): string {
+    if (!/^[a-zA-Z0-9._-]+$/.test(packageId)) throw new Error("invalid package id");
+    return join(this.root, `${packageId}.json`);
+  }
+
+  async get(packageId: string): Promise<StoredTranslationArtifact | null> {
+    try {
+      const persisted = JSON.parse(await readFile(this.path(packageId), "utf8")) as PersistedArtifact;
+      if (!persisted.key_envelope) throw new Error("artifact key envelope is missing");
+      const dataKey = unwrapDataKey(persisted.key_envelope, this.masterKey);
+      return {
+        package_id: persisted.package_id,
+        manifest: persisted.manifest,
+        ciphertext: Buffer.from(persisted.ciphertext_base64, "base64url"),
+        data_key: dataKey,
+      };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
+  }
+
+  async put(input: { package_id: string; manifest: TranslationPackageManifest; ciphertext: Buffer; data_key: Buffer }): Promise<void> {
+    await mkdir(this.root, { recursive: true });
+    const persisted: PersistedArtifact = {
+      package_id: input.package_id,
+      manifest: input.manifest,
+      ciphertext_base64: input.ciphertext.toString("base64url"),
+      key_envelope: wrapDataKey(input.data_key, this.masterKey),
+    };
+    await writeFile(this.path(input.package_id), JSON.stringify(persisted), "utf8");
+  }
+}
+
+function decodeMasterKey(value: string | undefined): Buffer {
+  if (!value) throw new Error("LUMATL_ARTIFACT_MASTER_KEY is required outside test mode");
+  const key = Buffer.from(value, "base64url");
+  if (key.length !== 32) throw new Error("LUMATL_ARTIFACT_MASTER_KEY must be a base64url-encoded 32-byte key");
+  return key;
+}
+
+export function createTranslationArtifactRepository(): TranslationArtifactRepository {
+  if (process.env.NODE_ENV !== "production") return new MemoryArtifactRepository();
+  return new FileArtifactRepository(process.env.LUMATL_ARTIFACT_ROOT ?? join(process.cwd(), "data", "artifacts"), decodeMasterKey(process.env.LUMATL_ARTIFACT_MASTER_KEY));
+}
+
+export function validateUploadedArtifact(input: {
+  release: { package_id: string; game_id: string; tier: string; compatibility: { kind: string; game_version?: string } };
+  manifest: TranslationPackageManifest;
+  ciphertext: Buffer;
+  dataKey: Buffer;
+}): string[] {
+  const errors: string[] = [];
+  if (input.manifest.package_id !== input.release.package_id) errors.push("manifest package id does not match release");
+  if (input.manifest.game_id !== input.release.game_id) errors.push("manifest game id does not match release");
+  if (input.manifest.tier !== input.release.tier) errors.push("manifest tier does not match release");
+  if (input.manifest.engine !== "renpy") errors.push("unsupported manifest engine");
+  if (input.release.compatibility.kind === "exact") {
+    const expectedVersion = input.release.compatibility.game_version;
+    if (!expectedVersion || normalizeGameVersion(input.manifest.required_game_version) !== normalizeGameVersion(expectedVersion)) errors.push("manifest version does not match release compatibility");
+  }
+  if (input.dataKey.length !== 32) errors.push("artifact data key must be 32 bytes");
+  if (input.manifest.payload.algorithm !== "aes-256-gcm") errors.push("unsupported artifact encryption");
+  if (input.manifest.payload.size !== input.ciphertext.length) errors.push("artifact size does not match manifest");
+  if (!input.manifest.payload.ciphertext_sha256) errors.push("artifact ciphertext hash is required");
+  try {
+    decryptPayload(input.ciphertext, input.manifest.payload, input.dataKey);
+  } catch {
+    errors.push("artifact authentication failed");
+  }
+  return errors;
+}
+
+export async function createProviderArtifact(
+  packageId: string,
+  repository: TranslationArtifactRepository,
+): Promise<ProviderArtifactGrant | null> {
+  const record = await repository.get(packageId);
+  if (!record) return null;
+  const plaintext = decryptPayload(record.ciphertext, record.manifest.payload, record.data_key);
+  const launchKey = randomBytes(32);
+  const encryptedForLaunch = encryptPayload(plaintext, launchKey);
+  const payload: TranslationPayload = encryptedForLaunch.payload;
+  return {
+    ciphertext_base64: encryptedForLaunch.ciphertext.toString("base64url"),
+    key_base64: launchKey.toString("base64url"),
+    payload,
+  };
+}
+
+const demoTranslationTables = new Map<string, Record<string, string>>([
   ["aurora-p-212", {
     "Welcome to Aurora Letters": "Добро пожаловать в Aurora Letters",
     "The city remembers what you forgot.": "Город помнит то, что ты забыл.",
@@ -20,23 +144,24 @@ const demoTranslationTables = new Map<string, TranslationTable>([
   }],
 ]);
 
-export function createProviderArtifact(packageId: string): ProviderArtifactGrant | null {
-  const table = demoTranslationTables.get(packageId);
-  if (!table) return null;
-  const key = randomBytes(32);
-  const nonce = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", key, nonce);
-  const ciphertext = Buffer.concat([cipher.update(Buffer.from(JSON.stringify(table), "utf8")), cipher.final()]);
-  const payload: TranslationPayload = {
-    algorithm: "aes-256-gcm",
-    nonce: nonce.toString("base64url"),
-    auth_tag: cipher.getAuthTag().toString("base64url"),
-    ciphertext_sha256: createHash("sha256").update(ciphertext).digest("hex"),
-    size: ciphertext.length,
-  };
-  return {
-    ciphertext_base64: ciphertext.toString("base64url"),
-    key_base64: key.toString("base64url"),
-    payload,
-  };
+export async function seedDemoArtifacts(repository: TranslationArtifactRepository): Promise<void> {
+  for (const [packageId, table] of demoTranslationTables) {
+    if (await repository.get(packageId)) continue;
+    const dataKey = randomBytes(32);
+    const encrypted = encryptPayload(Buffer.from(JSON.stringify(table), "utf8"), dataKey);
+    const manifest: TranslationPackageManifest = {
+      package_id: packageId,
+      game_id: "game-aurora",
+      engine: "renpy",
+      language: "ru",
+      package_version: packageId.endsWith("latest") ? "2.0.0" : "1.0.0",
+      required_game_version: packageId === "aurora-p-212" ? "2.1.2" : "3",
+      tier: packageId === "aurora-p-212" ? "free" : "vip",
+      install_strategy: "renpy_memory_provider",
+      files: [{ path: "translations/table.json", sha256: encrypted.payload.ciphertext_sha256, size: encrypted.ciphertext.length }],
+      payload: encrypted.payload,
+      signature: "demo-signature",
+    };
+    await repository.put({ package_id: packageId, manifest, ciphertext: encrypted.ciphertext, data_key: dataKey });
+  }
 }

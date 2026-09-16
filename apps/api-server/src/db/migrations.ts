@@ -7,4 +7,7 @@ export const apiMigrations: readonly ApiMigration[] = [
   { id: "001_release_workflow", file: "migrations/001_release_workflow.sql" },
   { id: "002_auth_device_launch", file: "migrations/002_auth_device_launch.sql" },
   { id: "003_catalog_support_chat", file: "migrations/003_catalog_support_chat.sql" },
+  { id: "004_dynamic_catalog_metadata", file: "migrations/004_dynamic_catalog_metadata.sql" },
+  { id: "005_release_archive", file: "migrations/005_release_archive.sql" },
+  { id: "006_staff_title_scopes", file: "migrations/006_staff_title_scopes.sql" },
 ];

@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { decryptPayload } from "../tools/package-builder/src/index";
-import { createProviderArtifact } from "../apps/api-server/src/translation-artifacts";
+import { createProviderArtifact, createTranslationArtifactRepository, seedDemoArtifacts } from "../apps/api-server/src/translation-artifacts";
 
 describe("provider artifacts", () => {
-  it("creates a fresh authenticated encryption grant for every launch", () => {
-    const first = createProviderArtifact("aurora-p-v3-latest");
-    const second = createProviderArtifact("aurora-p-v3-latest");
+  it("creates a fresh authenticated encryption grant for every launch", async () => {
+    const repository = createTranslationArtifactRepository();
+    await seedDemoArtifacts(repository);
+    const first = await createProviderArtifact("aurora-p-v3-latest", repository);
+    const second = await createProviderArtifact("aurora-p-v3-latest", repository);
     expect(first).not.toBeNull();
     expect(second).not.toBeNull();
     expect(first?.key_base64).not.toBe(second?.key_base64);
@@ -20,7 +22,8 @@ describe("provider artifacts", () => {
     });
   });
 
-  it("does not issue an artifact for a release without a registered payload", () => {
-    expect(createProviderArtifact("unknown-package")).toBeNull();
+  it("does not issue an artifact for a release without a registered payload", async () => {
+    const repository = createTranslationArtifactRepository();
+    expect(await createProviderArtifact("unknown-package", repository)).toBeNull();
   });
 });

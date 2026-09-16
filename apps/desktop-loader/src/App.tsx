@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { BookOpen, ChevronDown, Download, Gamepad2, Grid2X2, Library, LogOut, Menu, Search, Settings, ShieldCheck, Sparkles, UserRound, X } from "lucide-react";
-import { createChatThread, createLaunchSession, discoverGameCandidates, getDeviceFingerprint, launchGame, loadCatalog, loadChatMessages, loadChatSpaces, loadChatThreads, loadCurrentUser, loadSources, loadTaxonomy, login, logout, sendChatMessage, startProvider, submitBugReport, verifyGameFolder, type NativeCandidate } from "./api";
+import { createChatThread, createLaunchSession, discoverGameCandidates, getDeviceFingerprint, loadCatalog, loadChatMessages, loadChatSpaces, loadChatThreads, loadCurrentUser, loadSources, loadTaxonomy, login, logout, sendChatMessage, startProvider, submitBugReport, verifyGameFolder, type NativeCandidate } from "./api";
 import type { AuthenticatedUser, ChatMessage, ChatThread, GameSource } from "@lumatl/shared-types";
 
 type Tier = "Free" | "VIP" | "Premium";
@@ -36,6 +36,7 @@ export function App() {
   }, [signedIn]);
 
   useEffect(() => {
+    if (!signedIn) return;
     void Promise.all([loadCatalog(), loadTaxonomy()]).then(([remoteCatalog, taxonomy]) => {
       const colors = ["#234b63", "#39584d", "#64454a", "#4c4c3e", "#3e4d62", "#4a5a52"];
       const mapped = remoteCatalog.map((game, index) => ({
@@ -53,7 +54,7 @@ export function App() {
       setGenres(taxonomy.filters.genres);
       setProviderOnline(true);
     }).catch(() => setProviderOnline(false));
-  }, []);
+  }, [signedIn]);
 
   const filtered = useMemo(() => catalog.filter((game) => {
     const matchesQuery = `${game.title} ${game.subtitle}`.toLowerCase().includes(query.toLowerCase());
@@ -141,8 +142,7 @@ function GameModal({ game, onClose }: { game: Game; onClose: () => void }) {
     }
     try {
       const result = await createLaunchSession({ gameId: game.id, gameVersion: verified.version, fingerprint: verified.fingerprint });
-      const provider = await startProvider(result.provider_session_token, result.session.id);
-      const launched = await launchGame({ gamePath: verified.path, executable: verified.executable, pipeName: provider.pipe_name, sessionToken: result.provider_session_token });
+      const launched = await startProvider(result.session.id, verified.path, verified.executable);
       setStatus(`Online check passed · release ${result.release.id} selected automatically · game process ${launched.process_id}`);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Online launch check failed.");

@@ -45,6 +45,17 @@ export type TranslationRelease = {
   created_by: string;
 };
 
+export type TranslationReleaseArchive = {
+  id: string;
+  release_id: string;
+  snapshot: TranslationRelease;
+  archived_by: string;
+  reason?: string;
+  archived_at: string;
+  purged_at?: string;
+  purged_by?: string;
+};
+
 export type ReleaseSelectionReason =
   | "selected"
   | "no_compatible_release"
@@ -384,6 +395,13 @@ export type TranslationPayload = {
   size: number;
 };
 
+export type TranslationKeyEnvelope = {
+  algorithm: "aes-256-gcm";
+  nonce: string;
+  auth_tag: string;
+  ciphertext_base64: string;
+};
+
 export type ProviderArtifactGrant = {
   ciphertext_base64: string;
   key_base64: string;
@@ -401,6 +419,7 @@ export type TranslationPackageManifest = {
   install_strategy: InstallStrategy;
   files: TranslationFile[];
   payload: TranslationPayload;
+  key_envelope?: TranslationKeyEnvelope;
   signature: string;
 };
 

@@ -15,6 +15,9 @@ describe("release workflow migration", () => {
       { id: "001_release_workflow", file: "migrations/001_release_workflow.sql" },
       { id: "002_auth_device_launch", file: "migrations/002_auth_device_launch.sql" },
       { id: "003_catalog_support_chat", file: "migrations/003_catalog_support_chat.sql" },
+      { id: "004_dynamic_catalog_metadata", file: "migrations/004_dynamic_catalog_metadata.sql" },
+      { id: "005_release_archive", file: "migrations/005_release_archive.sql" },
+      { id: "006_staff_title_scopes", file: "migrations/006_staff_title_scopes.sql" },
     ]);
   });
 
@@ -59,5 +62,28 @@ describe("release workflow migration", () => {
     expect(supportSql).toContain("CREATE TABLE IF NOT EXISTS chat_threads");
     expect(supportSql).toContain("CREATE TABLE IF NOT EXISTS chat_messages");
     expect(supportSql).toContain("ON DELETE RESTRICT");
+  });
+
+  it("adds metadata required for dynamic launcher catalog entries", () => {
+    const catalogSql = readMigration("004_dynamic_catalog_metadata.sql");
+    expect(catalogSql).toContain("ALTER TABLE games ADD COLUMN IF NOT EXISTS cover_url");
+    expect(catalogSql).toContain("subscription_tier");
+    expect(catalogSql).toContain("translation_version");
+  });
+
+  it("keeps archived release snapshots separate and purge-auditable", () => {
+    const archiveSql = readMigration("005_release_archive.sql");
+    expect(archiveSql).toContain("CREATE TABLE IF NOT EXISTS translation_release_archive");
+    expect(archiveSql).toContain("snapshot JSONB NOT NULL");
+    expect(archiveSql).toContain("purged_at TIMESTAMPTZ");
+    expect(archiveSql).toContain("artifact_issued_at");
+    expect(archiveSql).toContain("ON DELETE RESTRICT");
+  });
+
+  it("supports title scopes for translator, publisher, and reviewer partners", () => {
+    const staffSql = readMigration("006_staff_title_scopes.sql");
+    expect(staffSql).toContain("CREATE TABLE IF NOT EXISTS staff_title_scopes");
+    expect(staffSql).toContain("role TEXT NOT NULL CHECK (role IN ('translator', 'publisher', 'reviewer'))");
+    expect(staffSql).toContain("ON DELETE RESTRICT");
   });
 });
