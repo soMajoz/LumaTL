@@ -257,8 +257,52 @@ fn candidate(path: &Path, source: &str, label: &str) -> Option<DiscoveryCandidat
     })
 }
 
-fn discovery_roots() -> Vec<(PathBuf, &'static str, &'static str)> {
+fn parse_steam_library_paths(contents: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("\"path\"") else {
+            continue;
+        };
+        let Some(raw_path) = rest.split('"').find(|piece| !piece.trim().is_empty()) else {
+            continue;
+        };
+        let mut normalized = raw_path.replace('/', "\\");
+        while normalized.contains("\\\\") {
+            normalized = normalized.replace("\\\\", "\\");
+        }
+        if !normalized.trim().is_empty() {
+            paths.push(PathBuf::from(normalized).join("steamapps").join("common"));
+        }
+    }
+    paths
+}
+
+fn steam_library_roots() -> Vec<(PathBuf, &'static str, &'static str)> {
     let mut roots = Vec::new();
+    let mut manifests = Vec::new();
+    for variable in ["PROGRAMFILES(X86)", "PROGRAMFILES"] {
+        if let Ok(base) = env::var(variable) {
+            manifests.push(PathBuf::from(base).join("Steam/steamapps/libraryfolders.vdf"));
+        }
+    }
+    if let Ok(steam_path) = env::var("STEAM_PATH") {
+        manifests.push(PathBuf::from(steam_path).join("steamapps/libraryfolders.vdf"));
+    }
+    for manifest in manifests {
+        if let Ok(contents) = fs::read_to_string(manifest) {
+            roots.extend(
+                parse_steam_library_paths(&contents)
+                    .into_iter()
+                    .map(|path| (path, "platform_manifest", "Steam library")),
+            );
+        }
+    }
+    roots
+}
+
+fn discovery_roots() -> Vec<(PathBuf, &'static str, &'static str)> {
+    let mut roots = steam_library_roots();
     for (variable, label) in [("PROGRAMFILES(X86)", "Steam"), ("PROGRAMFILES", "Steam")] {
         if let Ok(base) = env::var(variable) {
             roots.push((
@@ -560,4 +604,31 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running LumaTL");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_steam_library_paths;
+
+    #[test]
+    fn parses_user_steam_library_paths_without_scanning_other_roots() {
+        let paths = parse_steam_library_paths(
+            "\"libraryfolders\"\n\
+            {\n\
+                \"0\"\n\
+                {\n\
+                    \"path\" \"C:\\\\\\\\Program Files (x86)\\\\\\\\Steam\"\n\
+                }\n\
+                \"1\"\n\
+                {\n\
+                    \"path\" \"D:\\\\\\\\SteamLibrary\"\n\
+                }\n\
+            }",
+        );
+        assert_eq!(paths.len(), 2);
+        assert_eq!(
+            paths[1].to_string_lossy(),
+            r"D:\SteamLibrary\steamapps\common"
+        );
+    }
 }
