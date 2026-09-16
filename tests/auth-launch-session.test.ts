@@ -139,4 +139,50 @@ describe("authenticated launch sessions", () => {
     expect(launch.statusCode).toBe(401);
     expect(launch.json()).toEqual({ error: "authentication_required" });
   });
+
+  it("revokes the current access session and refresh token on logout", async () => {
+    const login = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: "demo@lumatl.local",
+        password: "demo-password",
+        device_name: "Logout QA",
+        device_fingerprint: "device-fingerprint-logout",
+      },
+    });
+    expect(login.statusCode).toBe(200);
+    const credentials = login.json() as { access_token: string; refresh_token: string };
+
+    const beforeLogout = await app.inject({
+      method: "GET",
+      url: "/me",
+      headers: { authorization: `Bearer ${credentials.access_token}` },
+    });
+    expect(beforeLogout.statusCode).toBe(200);
+
+    const logout = await app.inject({
+      method: "POST",
+      url: "/auth/logout",
+      headers: { authorization: `Bearer ${credentials.access_token}` },
+      payload: { refresh_token: credentials.refresh_token },
+    });
+    expect(logout.statusCode).toBe(200);
+    expect(logout.json()).toEqual({ ok: true });
+
+    const afterLogout = await app.inject({
+      method: "GET",
+      url: "/me",
+      headers: { authorization: `Bearer ${credentials.access_token}` },
+    });
+    expect(afterLogout.statusCode).toBe(401);
+
+    const refreshed = await app.inject({
+      method: "POST",
+      url: "/auth/refresh",
+      payload: { refresh_token: credentials.refresh_token },
+    });
+    expect(refreshed.statusCode).toBe(401);
+    expect(refreshed.json()).toEqual({ error: "invalid_refresh_token" });
+  });
 });

@@ -13,6 +13,8 @@ import {
   hashOpaqueToken,
   login,
   refreshAccessToken,
+  revokeAccessSession,
+  revokeRefreshToken,
   rotateProviderSessionToken,
 } from "./auth.js";
 import { addBugReport, addNotifications, addSource, createSupportStore, setSourceStatus, validateSourceUrl } from "./support.js";
@@ -45,7 +47,7 @@ import {
 import { createPostgresPool } from "./db/client.js";
 import { apiMigrations } from "./db/migrations.js";
 import { applyMigrations } from "./db/runner.js";
-import { claimLaunchArtifact, expireSubscriptions as expireSubscriptionsInDatabase, insertLaunchSession, insertRefreshToken, insertUser, loadAuthStore, persistSubscriptionEvent, setTitleScope, setUserRole, updateLaunchSession, updateProviderTokenHash, upsertDevice } from "./db/auth-repository.js";
+import { claimLaunchArtifact, expireSubscriptions as expireSubscriptionsInDatabase, insertLaunchSession, insertRefreshToken, insertUser, loadAuthStore, persistSubscriptionEvent, revokeAccessSession as revokeAccessSessionInDatabase, revokeRefreshToken as revokeRefreshTokenInDatabase, setTitleScope, setUserRole, updateLaunchSession, updateProviderTokenHash, upsertDevice } from "./db/auth-repository.js";
 import { insertAuditEvent } from "./db/audit-repository.js";
 import { insertLaunchJournal, loadInstallations, upsertInstallation } from "./db/installation-repository.js";
 import { insertBugReport, insertChatMessage, insertChatThread, insertNotificationOutbox, insertSource, loadSupportStore, processNotificationOutbox, updateSourceStatus } from "./db/support-repository.js";
@@ -240,6 +242,20 @@ app.post("/auth/refresh", async (request, reply) => {
   const accessToken = refreshAccessToken(authStore, refreshToken, authSecret);
   if (!accessToken) return reply.code(401).send({ error: "invalid_refresh_token" });
   return { access_token: accessToken, expires_in: 15 * 60 };
+});
+app.post("/auth/logout", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+
+  const refreshToken = (request.body as { refresh_token?: string } | undefined)?.refresh_token?.trim();
+  revokeAccessSession(authStore, auth.claims.session_id);
+  if (refreshToken) revokeRefreshToken(authStore, refreshToken);
+  if (persistencePool) {
+    await revokeAccessSessionInDatabase(persistencePool, auth.claims.session_id, auth.user.id);
+    if (refreshToken) await revokeRefreshTokenInDatabase(persistencePool, refreshToken);
+  }
+  await recordAudit(auth.user.id, "auth_logged_out", "auth_session", auth.claims.session_id, { refresh_token_revoked: Boolean(refreshToken) });
+  return { ok: true };
 });
 app.post("/billing/webhooks/:provider", async (request, reply) => {
   const provider = (request.params as { provider: string }).provider;

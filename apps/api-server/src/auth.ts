@@ -27,6 +27,8 @@ export type AuthStore = {
   launchSessions: Map<string, LaunchSession>;
   providerTokenHashes: Map<string, string>;
   processedSubscriptionEvents: Set<string>;
+  revokedAccessSessions: Set<string>;
+  revokedRefreshTokens: Set<string>;
 };
 
 export type AccessTokenClaims = {
@@ -182,6 +184,8 @@ export function createAuthStore(): AuthStore {
     launchSessions: new Map(),
     providerTokenHashes: new Map(),
     processedSubscriptionEvents: new Set(),
+    revokedAccessSessions: new Set(),
+    revokedRefreshTokens: new Set(),
   };
 }
 
@@ -271,6 +275,7 @@ export function login(
 
 export function refreshAccessToken(store: AuthStore, refreshToken: string, secret: string, now = Date.now()): string | null {
   const refreshTokenHash = hashOpaqueToken(refreshToken);
+  if (store.revokedRefreshTokens.has(refreshTokenHash)) return null;
   const record = store.refreshTokens.get(refreshTokenHash);
   if (!record || record.expires_at <= now) {
     if (record) store.refreshTokens.delete(refreshTokenHash);
@@ -297,10 +302,22 @@ export function authenticateAccessToken(store: AuthStore, token: string, secret:
 } | null {
   const claims = verifyAccessToken(token, secret, now);
   if (!claims) return null;
+  if (store.revokedAccessSessions.has(claims.session_id)) return null;
   const user = store.users.get(claims.sub);
   const device = store.devices.get(claims.device_id);
   if (!user || !device || device.user_id !== user.id || device.status !== "active" || !hasUsableSubscription(user, now)) return null;
   return { user: publicUser(user), device, claims };
+}
+
+export function revokeRefreshToken(store: AuthStore, refreshToken: string): boolean {
+  const hash = hashOpaqueToken(refreshToken);
+  const existed = store.refreshTokens.delete(hash);
+  store.revokedRefreshTokens.add(hash);
+  return existed;
+}
+
+export function revokeAccessSession(store: AuthStore, sessionId: string): void {
+  store.revokedAccessSessions.add(sessionId);
 }
 
 export function createLaunchSession(

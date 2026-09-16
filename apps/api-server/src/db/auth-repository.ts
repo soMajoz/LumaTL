@@ -10,7 +10,7 @@ function iso(value: unknown): string {
 }
 
 export async function loadAuthStore(client: AuthRepositoryClient, store: AuthStore): Promise<void> {
-  const [users, roles, scopes, devices, refreshTokens, launchSessions] = await Promise.all([
+  const [users, roles, scopes, devices, refreshTokens, launchSessions, revokedSessions] = await Promise.all([
     client.query(`
       SELECT u.id, u.email, u.password_hash, u.active,
              s.tier, s.status, s.ends_at
@@ -39,6 +39,7 @@ export async function loadAuthStore(client: AuthRepositoryClient, store: AuthSto
     client.query("SELECT id, user_id, name, fingerprint, status, first_seen_at, last_seen_at FROM devices"),
     client.query("SELECT token_hash, user_id, device_id, expires_at FROM refresh_tokens WHERE revoked_at IS NULL"),
     client.query("SELECT id, user_id, device_id, game_id, game_version, release_id, installation_id, status, created_at, expires_at, provider_token_hash FROM launch_sessions"),
+    client.query("SELECT session_id FROM revoked_access_sessions"),
   ]);
 
   const rolesByUser = new Map<string, SystemRole[]>();
@@ -94,6 +95,8 @@ export async function loadAuthStore(client: AuthRepositoryClient, store: AuthSto
 
   store.launchSessions.clear();
   store.providerTokenHashes.clear();
+  store.revokedAccessSessions.clear();
+  for (const row of revokedSessions.rows) store.revokedAccessSessions.add(String(row.session_id));
   for (const row of launchSessions.rows) {
     const session: LaunchSession = {
       id: String(row.id),
@@ -142,6 +145,17 @@ export async function insertRefreshToken(client: AuthRepositoryClient, token: st
      VALUES ($1, $2, $3, $4, $5)
      ON CONFLICT (token_hash) DO UPDATE SET expires_at = EXCLUDED.expires_at, revoked_at = NULL`,
     [`refresh-${tokenHash}`, record.user_id, record.device_id, tokenHash, new Date(record.expires_at).toISOString()],
+  );
+}
+
+export async function revokeRefreshToken(client: AuthRepositoryClient, token: string): Promise<void> {
+  await client.query("UPDATE refresh_tokens SET revoked_at = NOW() WHERE token_hash = $1", [hashOpaqueToken(token)]);
+}
+
+export async function revokeAccessSession(client: AuthRepositoryClient, sessionId: string, userId: string): Promise<void> {
+  await client.query(
+    "INSERT INTO revoked_access_sessions (session_id, user_id) VALUES ($1, $2) ON CONFLICT (session_id) DO NOTHING",
+    [sessionId, userId],
   );
 }
 

@@ -22,6 +22,7 @@ describe("release workflow migration", () => {
       { id: "008_installations_launch_journal", file: "migrations/008_installations_launch_journal.sql" },
       { id: "009_subscription_events", file: "migrations/009_subscription_events.sql" },
       { id: "010_notification_outbox", file: "migrations/010_notification_outbox.sql" },
+      { id: "011_auth_revocation", file: "migrations/011_auth_revocation.sql" },
     ]);
   });
 
@@ -118,5 +119,13 @@ describe("release workflow migration", () => {
     expect(outboxSql).toContain("status TEXT NOT NULL");
     expect(outboxSql).toContain("attempts INTEGER NOT NULL");
     expect(outboxSql).toContain("notification_outbox_pending_lookup");
+  });
+
+  it("persists access-session revocations without deleting audit history", () => {
+    const authRevocationSql = readMigration("011_auth_revocation.sql");
+    expect(authRevocationSql).toContain("CREATE TABLE IF NOT EXISTS revoked_access_sessions");
+    expect(authRevocationSql).toContain("session_id TEXT PRIMARY KEY");
+    expect(authRevocationSql).toContain("user_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT");
+    expect(authRevocationSql).toContain("revoked_at TIMESTAMPTZ NOT NULL");
   });
 });
