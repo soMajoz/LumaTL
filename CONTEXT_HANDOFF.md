@@ -13,7 +13,7 @@ Fixed decisions:
 - MVP should connect translation during game launch and avoid unpacking translation files into the game folder.
 - Runtime strategy: local memory/runtime provider.
 - Current bridge: Windows Named Pipe provider with a native-only provider grant.
-- Remaining runtime work: real object storage/KMS, signed updates, launch lease and end-to-end Ren'Py QA.
+- Remaining runtime work: signed update installation, launch lease/heartbeat and end-to-end Ren'Py QA.
 - Visual language: premium private catalog, dark ink background, pale text, luminous cyan, warm gold, restrained coral, moon/orbit/glyph associations.
 - First loader screen after login: library/catalog.
 
@@ -117,7 +117,7 @@ Last test run:
 
 ```text
 Test Files  25 passed (25)
-Tests       81 passed (81)
+Tests       83 passed (83)
 ```
 
 Successful builds: desktop Vite, Tauri release, website, admin panel, API TypeScript, Ren'Py inspector and package-builder.
@@ -153,14 +153,14 @@ pnpm --filter @lumatl/desktop-loader tauri:build
 
 1. Replace the remaining no-database fallback path in deployed environments with provisioned PostgreSQL and add token revocation/device limits.
 2. Add KMS key rotation migration/reporting for existing S3 envelopes.
-3. Add signed launcher/adapter updates and a real Ren'Py fixture.
+3. Add signed launcher/adapter update installation.
 4. Add more platform discovery providers beyond bounded default roots.
 5. Add billing provider reconciliation jobs and entitlement audit reporting.
 6. Expand admin upload UI with progress, manifest signature tooling and validation details.
-7. Add provider lease/heartbeat, zeroization/cleanup and end-to-end game-process tests.
+7. Add provider lease/heartbeat, zeroization/cleanup and full game-process launch tests.
 8. Run visual QA at desktop 1366x768/1920x1080 and mobile widths.
 
-Ren'Py discovery foundation is implemented in `packages/renpy-adapter`: bounded one-level candidate discovery, version marker detection, stable folder fingerprinting, explicit manual-path verification, temporary bootstrap injection and cleanup. The Tauri shell exposes discovery, confirmation and native translated launch; full real-game fixture QA remains.
+Ren'Py discovery foundation is implemented in `packages/renpy-adapter`: bounded one-level candidate discovery, version marker detection, stable folder fingerprinting, explicit manual-path verification and title identity rules. A checked-in fixture covers version/executable/required-file acceptance and mismatch. The Tauri shell exposes discovery, confirmation and native translated launch; full real-game process QA remains.
 
 ## Prompt for the next chat
 
@@ -170,7 +170,7 @@ E:\LumaTranslate.
 
 LumaTL — Windows-first закрытый подписочный loader переводов для Ren'Py. Он не скачивает оригинальные игры и не должен распаковывать перевод в папку игры. Доступы: Free, VIP, Premium. Первый экран desktop-loader — каталог. Стек: pnpm workspace, React/Vite/Tauri 2/Rust, Next.js website/admin, Fastify API, shared-types, shared-ui, Ren'Py adapter, package-builder и renpy-inspector.
 
-Проект находится в рабочей ветке `feature/version-release-foundation`. Сначала прочитай `CONTEXT_HANDOFF.md` и `README.md`, затем запусти `pnpm test`; текущая проверка ожидает 22 test files / 72 tests. PostgreSQL repositories, dynamic catalog, partner scopes, archive/purge, S3-compatible artifact repository, billing webhook idempotency, Windows Named Pipe provider, native-only ephemeral grants, installation registration и launch journal уже реализованы в foundation. Следующие production-задачи — KMS key rotation/reconciliation, signed launcher updates, billing expiry jobs и реальный Ren'Py fixture/end-to-end QA. Не возвращайся к HTTP bridge и распаковке plaintext в game folder.
+Проект находится в рабочей ветке `feature/version-release-foundation`. Сначала прочитай `CONTEXT_HANDOFF.md` и `README.md`, затем запусти `pnpm test`; текущая проверка ожидает 25 test files / 83 tests. PostgreSQL repositories, dynamic catalog, partner scopes, archive/purge, S3-compatible artifact repository с KMS envelope, billing webhook idempotency/expiry reconciliation, Windows Named Pipe provider, native-only ephemeral grants, installation registration, launch journal, outbox уведомлений и checked-in Ren'Py fixture уже реализованы в foundation. Следующие production-задачи — signed update installation, launch lease/heartbeat, zeroization и полноценный real-game process QA. Не возвращайся к HTTP bridge и распаковке plaintext в game folder.
 
 Перед изменениями предложи короткий технический план, затем реализуй и проверь тестами. Не делай DLL memory injection и не возвращайся к распаковке перевода в папку игры.
 ```

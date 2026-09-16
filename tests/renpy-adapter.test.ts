@@ -10,6 +10,29 @@ import {
 } from "@lumatl/renpy-adapter";
 
 describe("Ren'Py adapter", () => {
+  it("verifies the checked-in fixture with title identity rules", () => {
+    const fixture = join(process.cwd(), "tests", "fixtures", "renpy-game");
+    const verified = verifyRenpyInstallation({
+      path: fixture,
+      expected_version: "3",
+      identity_rules: { executable_names: ["aurora-launcher.sh"], required_files: ["game/identity.marker"] },
+    });
+    expect(verified.accepted).toBe(true);
+    expect(verified.detected_version).toBe("3");
+    expect(verified.inspection.executables).toEqual([join(fixture, "aurora-launcher.sh")]);
+  });
+
+  it("rejects a fixture when title identity rules do not match", () => {
+    const fixture = join(process.cwd(), "tests", "fixtures", "renpy-game");
+    const verified = verifyRenpyInstallation({
+      path: fixture,
+      expected_version: "3",
+      identity_rules: { executable_names: ["wrong-game.sh"], required_files: ["game/missing.marker"] },
+    });
+    expect(verified.accepted).toBe(false);
+    expect(verified.reasons).toEqual(expect.arrayContaining(["no expected game executable was found", "missing required game file: game/missing.marker"]));
+  });
+
   it("detects a game folder", () => {
     const root = mkdtempSync(join(tmpdir(), "lumatl-"));
     mkdirSync(join(root, "game"));

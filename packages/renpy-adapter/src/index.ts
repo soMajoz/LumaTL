@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { normalizeGameVersion } from "@lumatl/shared-types";
+import { normalizeGameVersion, type GameIdentityRules } from "@lumatl/shared-types";
 
 export type RenpyInspection = {
   valid: boolean;
@@ -139,6 +139,7 @@ export function verifyRenpyInstallation(input: {
   path: string;
   expected_version?: string;
   expected_fingerprint?: string;
+  identity_rules?: GameIdentityRules;
 }): VerifiedRenpyInstallation {
   const inspection = inspectRenpyGame(input.path);
   const reasons = [...inspection.reasons];
@@ -150,6 +151,27 @@ export function verifyRenpyInstallation(input: {
   if (accepted && input.expected_fingerprint && input.expected_fingerprint !== inspection.fingerprint) {
     accepted = false;
     reasons.push("game fingerprint does not match the selected title");
+  }
+  if (input.identity_rules?.executable_names?.length) {
+    const actualNames = inspection.executables.map((value) => value.split(/[\\/]/).pop()?.toLowerCase() ?? "");
+    if (!input.identity_rules.executable_names.some((expected) => actualNames.includes(expected.toLowerCase()))) {
+      accepted = false;
+      reasons.push("no expected game executable was found");
+    }
+  }
+  if (input.identity_rules?.required_files?.length) {
+    for (const relativePath of input.identity_rules.required_files) {
+      const parts = relativePath.split(/[\\/]/);
+      if (!relativePath || parts.some((part) => !part || part === "." || part === "..") || /^[\\/]|^[A-Za-z]:/.test(relativePath)) {
+        accepted = false;
+        reasons.push(`invalid identity rule path: ${relativePath}`);
+        continue;
+      }
+      if (!existsSync(join(input.path, ...parts))) {
+        accepted = false;
+        reasons.push(`missing required game file: ${relativePath}`);
+      }
+    }
   }
   return { accepted, detected_version: inspection.detected_version, fingerprint: inspection.fingerprint, reasons, inspection };
 }
