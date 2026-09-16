@@ -30,6 +30,16 @@ export type LoaderUpdateResponse = {
 
 export type NativeLoaderUpdateCheck = LoaderUpdateResponse;
 
+export type RuntimeInfo = {
+  launcher_version: string;
+  adapter_id: string;
+  adapter_version: string;
+  provider: string;
+  strategy: string;
+  translation_files_written: boolean;
+  injection: string;
+};
+
 export type NativeCandidate = {
   path: string;
   source: string;
@@ -101,6 +111,22 @@ export async function installLoaderUpdate(): Promise<{ path: string; version: st
   return invoke("install_loader_update", { apiBaseUrl: apiBase });
 }
 
+export async function getRuntimeInfo(): Promise<RuntimeInfo> {
+  try {
+    return await invoke<RuntimeInfo>("runtime_info");
+  } catch {
+    return {
+      launcher_version: "0.1.0",
+      adapter_id: "renpy-memory-provider",
+      adapter_version: "1.0.0",
+      provider: "browser preview",
+      strategy: "renpy_memory_provider",
+      translation_files_written: false,
+      injection: "preview_only",
+    };
+  }
+}
+
 export async function loadSources(gameId: string): Promise<GameSource[]> {
   return (await request<{ sources: GameSource[] }>(`/games/${encodeURIComponent(gameId)}/sources`)).sources;
 }
@@ -141,10 +167,20 @@ export async function createLaunchSession(input: { gameId: string; gameVersion: 
   const token = localStorage.getItem("lumatl.access_token");
   const deviceId = localStorage.getItem("lumatl.device_id");
   if (!token || !deviceId) throw new Error("authentication_required");
+  const runtime = await getRuntimeInfo();
   return request("/launch-sessions", {
     method: "POST",
     headers: { authorization: `Bearer ${token}` },
-    body: JSON.stringify({ game_id: input.gameId, game_version: input.gameVersion, fingerprint: input.fingerprint, device_id: deviceId, installation_id: input.installationId }),
+    body: JSON.stringify({
+      game_id: input.gameId,
+      game_version: input.gameVersion,
+      fingerprint: input.fingerprint,
+      device_id: deviceId,
+      installation_id: input.installationId,
+      launcher_version: runtime.launcher_version,
+      adapter_id: runtime.adapter_id,
+      adapter_version: runtime.adapter_version,
+    }),
   });
 }
 

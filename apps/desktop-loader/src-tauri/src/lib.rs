@@ -13,6 +13,9 @@ mod update;
 
 #[derive(Serialize)]
 struct RuntimeInfo {
+    launcher_version: &'static str,
+    adapter_id: &'static str,
+    adapter_version: &'static str,
     provider: &'static str,
     strategy: &'static str,
     translation_files_written: bool,
@@ -22,6 +25,9 @@ struct RuntimeInfo {
 #[tauri::command]
 fn runtime_info() -> RuntimeInfo {
     RuntimeInfo {
+        launcher_version: env!("CARGO_PKG_VERSION"),
+        adapter_id: "renpy-memory-provider",
+        adapter_version: "1.0.0",
         provider: "LumaTL local provider",
         strategy: "renpy_memory_provider",
         translation_files_written: false,

@@ -5,6 +5,7 @@ import {
   type ReleaseApprovalRequest,
   type TranslationRelease,
 } from "@lumatl/shared-types";
+import { isVersionAtLeast } from "../apps/api-server/src/adapters";
 
 const draftRelease: TranslationRelease = {
   id: "release-draft",
@@ -25,6 +26,11 @@ const approvedRelease = { ...draftRelease, status: "approved" as const };
 const publishedRelease = { ...draftRelease, status: "published" as const };
 
 describe("release approval policy", () => {
+  it("compares dotted launcher versions numerically", () => {
+    expect(isVersionAtLeast("0.1.0", "0.1.0")).toBe(true);
+    expect(isVersionAtLeast("0.1.10", "0.1.2")).toBe(true);
+    expect(isVersionAtLeast("0.0.9", "0.1.0")).toBe(false);
+  });
   it("allows an assigned publisher to submit a draft for review", () => {
     expect(authorizeReleaseAction({
       action: "submit_for_review",

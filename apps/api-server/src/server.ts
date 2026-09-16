@@ -71,7 +71,7 @@ import { createProviderArtifact, createTranslationArtifactRepository, seedDemoAr
 import { createS3ArtifactRepositoryFromEnv } from "./s3-artifact-repository.js";
 import { validateManifest } from "@lumatl/shared-types";
 import { verifyLoaderUpdateManifest, verifyManifestSignature } from "../../../tools/package-builder/src/index.js";
-import { engineAdapters, findEngineAdapter } from "./adapters.js";
+import { currentLauncherVersion, engineAdapters, findEngineAdapter, isVersionAtLeast } from "./adapters.js";
 import { readApiRuntimeConfig } from "./config.js";
 import { InMemoryRateLimiter, positiveEnvNumber } from "./rate-limit.js";
 
@@ -1024,14 +1024,35 @@ app.post("/launch-sessions", async (request, reply) => {
   const auth = authenticatedRequest(request);
   if (!auth) return reply.code(401).send({ error: "authentication_required" });
 
-  const body = (request.body ?? {}) as Partial<{ game_id: string; game_version: string; fingerprint: string; device_id: string; installation_id: string }>;
+  const body = (request.body ?? {}) as Partial<{
+    game_id: string;
+    game_version: string;
+    fingerprint: string;
+    device_id: string;
+    installation_id: string;
+    launcher_version: string;
+    adapter_id: string;
+    adapter_version: string;
+  }>;
   if (!body.game_id || !body.game_version || !body.device_id) {
     return reply.code(400).send({ error: "game_id, game_version and device_id are required" });
   }
   if (body.device_id !== auth.device.id) return reply.code(403).send({ error: "device_binding_denied" });
   const launchGame = catalogStore.games.get(body.game_id);
   if (!launchGame) return reply.code(404).send({ error: "game not found" });
-  if (!findEngineAdapter(launchGame.engine, launchGame.adapter_id)) return reply.code(409).send({ error: "engine_adapter_unavailable" });
+  const adapter = findEngineAdapter(launchGame.engine, launchGame.adapter_id);
+  if (!adapter) return reply.code(409).send({ error: "engine_adapter_unavailable" });
+  if (body.adapter_id && body.adapter_id !== adapter.adapter_id) return reply.code(409).send({ error: "adapter_mismatch" });
+  if (body.adapter_version && body.adapter_version !== adapter.adapter_version) return reply.code(409).send({ error: "adapter_update_required", required_adapter_version: adapter.adapter_version });
+  const launcherVersion = body.launcher_version?.trim() || currentLauncherVersion;
+  if (!isVersionAtLeast(launcherVersion, adapter.min_launcher_version)) {
+    return reply.code(409).send({
+      error: "launcher_update_required",
+      current_launcher_version: launcherVersion,
+      min_launcher_version: adapter.min_launcher_version,
+      adapter_id: adapter.adapter_id,
+    });
+  }
   const installation = body.installation_id
     ? (persistencePool
       ? (await loadInstallations(persistencePool, auth.user.id, auth.device.id)).find((candidate) => candidate.id === body.installation_id)
