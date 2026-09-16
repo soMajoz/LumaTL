@@ -9,6 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 mod provider;
+mod update;
 
 #[derive(Serialize)]
 struct RuntimeInfo {
@@ -26,6 +27,16 @@ fn runtime_info() -> RuntimeInfo {
         translation_files_written: false,
         injection: "temporary_bootstrap_removed_after_exit",
     }
+}
+
+#[tauri::command]
+fn check_loader_update(api_base_url: String) -> Result<update::LoaderUpdateCheck, String> {
+    update::check(api_base_url)
+}
+
+#[tauri::command]
+fn install_loader_update(api_base_url: String) -> Result<update::DownloadedLoaderUpdate, String> {
+    update::install(api_base_url)
 }
 
 #[derive(Serialize, Clone)]
@@ -503,6 +514,8 @@ pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             runtime_info,
+            check_loader_update,
+            install_loader_update,
             discover_game_candidates,
             verify_game_folder,
             device_fingerprint,

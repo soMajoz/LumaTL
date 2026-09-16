@@ -27,6 +27,8 @@ export type LoaderUpdateResponse = {
   update: LoaderUpdateManifest | null;
 };
 
+export type NativeLoaderUpdateCheck = LoaderUpdateResponse;
+
 export type NativeCandidate = {
   path: string;
   source: string;
@@ -90,6 +92,14 @@ export async function loadLoaderUpdate(): Promise<LoaderUpdateResponse> {
   return request<LoaderUpdateResponse>("/updates/loader");
 }
 
+export async function checkLoaderUpdateNative(): Promise<NativeLoaderUpdateCheck> {
+  return invoke<NativeLoaderUpdateCheck>("check_loader_update", { apiBaseUrl: apiBase });
+}
+
+export async function installLoaderUpdate(): Promise<{ path: string; version: string; sha256: string }> {
+  return invoke("install_loader_update", { apiBaseUrl: apiBase });
+}
+
 export async function loadSources(gameId: string): Promise<GameSource[]> {
   return (await request<{ sources: GameSource[] }>(`/games/${encodeURIComponent(gameId)}/sources`)).sources;
 }
@@ -111,7 +121,16 @@ export async function loadCurrentUser(): Promise<AuthenticatedUser> {
   return request<AuthenticatedUser>("/me", { headers: { authorization: `Bearer ${token}` } });
 }
 
-export function logout(): void {
+export async function logout(): Promise<void> {
+  const accessToken = localStorage.getItem("lumatl.access_token");
+  const refreshToken = localStorage.getItem("lumatl.refresh_token");
+  if (accessToken) {
+    await fetch(`${apiBase}/auth/logout`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify(refreshToken ? { refresh_token: refreshToken } : {}),
+    }).catch(() => undefined);
+  }
   localStorage.removeItem("lumatl.access_token");
   localStorage.removeItem("lumatl.refresh_token");
   localStorage.removeItem("lumatl.device_id");

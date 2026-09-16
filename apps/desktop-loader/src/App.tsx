@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { BookOpen, ChevronDown, Download, Gamepad2, Grid2X2, Library, LogOut, Menu, Search, Settings, ShieldCheck, Sparkles, UserRound, X } from "lucide-react";
-import { createChatThread, createLaunchSession, discoverGameCandidates, getDeviceFingerprint, loadCatalog, loadChatMessages, loadChatSpaces, loadChatThreads, loadCurrentUser, loadInstallations, loadLoaderUpdate, loadSources, loadTaxonomy, login, logout, registerInstallation, sendChatMessage, startProvider, submitBugReport, verifyGameFolder, type NativeCandidate } from "./api";
+import { checkLoaderUpdateNative, createChatThread, createLaunchSession, discoverGameCandidates, getDeviceFingerprint, installLoaderUpdate, loadCatalog, loadChatMessages, loadChatSpaces, loadChatThreads, loadCurrentUser, loadInstallations, loadSources, loadTaxonomy, login, logout, registerInstallation, sendChatMessage, startProvider, submitBugReport, verifyGameFolder, type NativeCandidate } from "./api";
 import type { AuthenticatedUser, ChatMessage, ChatThread, EngineId, GameIdentityRules, GameSource } from "@lumatl/shared-types";
 
 type Tier = "Free" | "VIP" | "Premium";
@@ -23,15 +23,16 @@ export function App() {
   const [genres, setGenres] = useState<string[]>(["Narrative", "Sci-fi", "Drama", "Romance", "Mystery", "Slice of life"]);
   const [providerOnline, setProviderOnline] = useState(false);
   const [loaderUpdate, setLoaderUpdate] = useState<{ version: string; download_url: string } | null>(null);
+  const [updateStatus, setUpdateStatus] = useState("");
 
   useEffect(() => {
     if (!signedIn) return;
-    void loadCurrentUser().then(setAccount).catch(() => { logout(); setSignedIn(false); });
+    void loadCurrentUser().then(setAccount).catch(() => { void logout(); setSignedIn(false); });
   }, [signedIn]);
 
   useEffect(() => {
     if (!signedIn) return;
-    void Promise.all([loadCatalog(), loadTaxonomy(), loadInstallations(), loadLoaderUpdate()]).then(([remoteCatalog, taxonomy, installations, update]) => {
+    void Promise.all([loadCatalog(), loadTaxonomy(), loadInstallations()]).then(([remoteCatalog, taxonomy, installations]) => {
       const colors = ["#234b63", "#39584d", "#64454a", "#4c4c3e", "#3e4d62", "#4a5a52"];
       const mapped = remoteCatalog.map((game, index) => ({
         id: game.id,
@@ -51,8 +52,10 @@ export function App() {
       setCatalog(mapped);
       setGenres(taxonomy.filters.genres);
       setProviderOnline(true);
-      setLoaderUpdate(update.update ? { version: update.update.version, download_url: update.update.download_url } : null);
     }).catch(() => setProviderOnline(false));
+    void checkLoaderUpdateNative()
+      .then((update) => setLoaderUpdate(update.update ? { version: update.update.version, download_url: update.update.download_url } : null))
+      .catch(() => setLoaderUpdate(null));
   }, [signedIn]);
 
   const filtered = useMemo(() => catalog.filter((game) => {
@@ -75,11 +78,11 @@ export function App() {
       <div className="account-chip"><div className="avatar">{accountName.slice(0, 2).toUpperCase()}</div><div><b>{accountName}</b><small>{accountTier} member</small></div><ChevronDown size={15} /></div>
       <nav><p className="nav-label">Workspace</p><NavItem icon={<Library size={17} />} label="Library" active={section === "Library"} onClick={() => { setSection("Library"); setMobileNav(false); }} /><NavItem icon={<Grid2X2 size={17} />} label="Browse catalog" active={section === "Browse catalog"} onClick={() => { setSection("Browse catalog"); setMobileNav(false); }} /><NavItem icon={<Download size={17} />} label="Updates" count={updateCount ? String(updateCount) : undefined} active={section === "Updates"} onClick={() => { setSection("Updates"); setMobileNav(false); }} /><NavItem icon={<BookOpen size={17} />} label="Chats" active={section === "Chats"} onClick={() => { setSection("Chats"); setMobileNav(false); }} /></nav>
       <nav className="nav-bottom"><p className="nav-label">Account</p><NavItem icon={<UserRound size={17} />} label="Profile" active={section === "Profile"} onClick={() => setSection("Profile")} /><NavItem icon={<Settings size={17} />} label="Settings" active={section === "Settings"} onClick={() => setSection("Settings")} /></nav>
-      <div className="sidebar-foot"><div className="secure"><ShieldCheck size={15} /><span>Private catalog<br /><small>Device linked</small></span></div><button className="logout" onClick={() => { logout(); setAccount(null); setSignedIn(false); }}><LogOut size={16} />Sign out</button></div>
+      <div className="sidebar-foot"><div className="secure"><ShieldCheck size={15} /><span>Private catalog<br /><small>Device linked</small></span></div><button className="logout" onClick={() => { void logout(); setAccount(null); setSignedIn(false); }}><LogOut size={16} />Sign out</button></div>
     </aside>
     {mobileNav && <button className="scrim" aria-label="Close menu" onClick={() => setMobileNav(false)} />}
     <main className="main-content">
-      <header className="topbar"><button className="icon-button mobile-menu" onClick={() => setMobileNav(true)}><Menu size={20} /></button><div className="breadcrumb"><span>Workspace</span><b>/</b><strong>{section}</strong></div><div className="top-actions"><button className="icon-button"><BookOpen size={18} /></button>{loaderUpdate && <button className="status-pill" title={loaderUpdate.download_url}><span />Loader update {loaderUpdate.version}</button>}<button className="status-pill"><span style={{ background: providerOnline ? undefined : "#e39d8b" }} />{providerOnline ? "Catalog online" : "Offline preview"}</button><button className="icon-button profile-mini">{accountName.slice(0, 2).toUpperCase()}</button></div></header>
+      <header className="topbar"><button className="icon-button mobile-menu" onClick={() => setMobileNav(true)}><Menu size={20} /></button><div className="breadcrumb"><span>Workspace</span><b>/</b><strong>{section}</strong></div><div className="top-actions"><button className="icon-button"><BookOpen size={18} /></button>{loaderUpdate && <button className="status-pill" title={updateStatus || "Signed update available"} onClick={() => { if (!window.confirm(`Install LumaTL Loader ${loaderUpdate.version}?`)) return; setUpdateStatus("Verifying signed update…"); void installLoaderUpdate().then((result) => setUpdateStatus(`Installer ${result.version} verified and started.`)).catch((error) => setUpdateStatus(error instanceof Error ? error.message : "Update failed.")); }}><span />{updateStatus || `Loader update ${loaderUpdate.version}`}</button>}<button className="status-pill"><span style={{ background: providerOnline ? undefined : "#e39d8b" }} />{providerOnline ? "Catalog online" : "Offline preview"}</button><button className="icon-button profile-mini">{accountName.slice(0, 2).toUpperCase()}</button></div></header>
       {section === "Profile" ? <Profile account={account} /> : section === "Settings" ? <SettingsView /> : section === "Chats" ? <ChatView /> : <>
         <section className="page-heading"><div><p className="eyebrow"><Sparkles size={14} /> Personal library</p><h1>Stories in your light.</h1><p className="heading-copy">Translations are ready when you are. Your games stay on your device.</p></div><div className="heading-stat"><b>{installedCount}</b><span>installed<br />translations</span></div></section>
         {featured && <section className="feature-strip"><div className="feature-art"><div className="art-ring ring-one" /><div className="art-ring ring-two" /><span>{featured.mark}</span></div><div className="feature-copy"><div className="feature-meta"><span className="new-dot" />{featured.updated ? "New translation available" : "Latest catalog release"}</div><h2>{featured.title}</h2><p>{featured.engine} · translation version {featured.version}</p></div><button className="button primary" onClick={() => setSelected(featured)}><Download size={16} />{featured.updated ? "Review update" : "Open title"}</button></section>}

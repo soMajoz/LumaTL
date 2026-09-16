@@ -81,7 +81,7 @@ describe("signed loader updates", () => {
       version: "0.2.0",
       min_supported_version: "0.1.0",
       download_url: "https://updates.example/lumatl-0.2.0.msi",
-      sha256: "abc123",
+      sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     }, privateKey.export({ type: "pkcs8", format: "pem" }).toString());
     process.env.LUMATL_LOADER_UPDATE_MANIFEST = JSON.stringify(manifest);
     process.env.LUMATL_LOADER_UPDATE_PUBLIC_KEY = publicKey.export({ type: "spki", format: "pem" }).toString();

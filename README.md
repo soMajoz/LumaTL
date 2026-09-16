@@ -43,6 +43,7 @@ The API foundation now exposes a device-bound online launch flow:
 ```text
 POST /auth/login
 POST /auth/refresh
+POST /auth/logout
 GET  /me
 GET  /runtime/adapters
 POST /billing/webhooks/:provider
@@ -83,4 +84,17 @@ Publisher workflow endpoints are available for assigned titles: `POST /games/:id
 
 Ren'Py discovery is intentionally bounded: the adapter accepts only known platform/default roots, checks the root itself or its immediate child folders, and returns a candidate for user confirmation. Manual paths pass through the same engine/version/fingerprint verification before they can be registered or launched.
 
-Translation protection now has four concrete layers in the foundation: package payloads are AES-256-GCM encrypted, manifests are RSA-SHA256 signed, each release data key is envelope-wrapped by a server master key or AWS KMS, and each launch gets a one-time ephemeral re-encryption grant plus short-lived provider token. Communication uses a randomized local Windows Named Pipe with session-token validation. Publishers/admins upload ciphertext + manifest + data key through a scoped API; the server validates GCM/hash/version/tier, stores ciphertext in local or S3-compatible object storage and only the wrapped key, and the native provider checks the launch artifact before keeping plaintext in memory. S3/R2/MinIO endpoints and server-side AES256/KMS encryption are configurable; billing webhook idempotency, KMS key rotation and signed launcher update delivery remain deployment hardening.
+Translation protection now has four concrete layers in the foundation: package payloads are AES-256-GCM encrypted, manifests are RSA-SHA256 signed, each release data key is envelope-wrapped by a server master key or AWS KMS, and each launch gets a one-time ephemeral re-encryption grant plus short-lived provider token. Communication uses a randomized local Windows Named Pipe with session-token validation. Publishers/admins upload ciphertext + manifest + data key through a scoped API; the server validates GCM/hash/version/tier, stores ciphertext in local or S3-compatible object storage and only the wrapped key, and the native provider checks the launch artifact before keeping plaintext in memory. S3/R2/MinIO endpoints and server-side AES256/KMS encryption are configurable; billing webhook idempotency, KMS key rotation, Authenticode/code-signing policy, and deployment hardening remain release-operations work.
+
+Authentication logout revokes the current access-session identifier and, when supplied, the refresh-token hash. Revocations are loaded from and persisted to PostgreSQL; audit history is retained.
+
+Launcher updates are fail-closed in the native Tauri host. The release build must embed the stable RSA public key through `LUMATL_LOADER_UPDATE_PUBLIC_KEY_PEM` before running the Tauri build. The native host independently verifies the signed manifest, requires HTTPS in release builds, checks the installer type/version/minimum-supported-version, downloads to a temporary `.part` file, enforces a 512 MiB limit, verifies the SHA-256 digest, and only then starts an MSI or EXE installer. The public key is never accepted from the API or React layer.
+
+Example release build configuration:
+
+```powershell
+$env:LUMATL_LOADER_UPDATE_PUBLIC_KEY_PEM = Get-Content .\keys\lumatl-loader-update-public.pem -Raw
+pnpm --filter @lumatl/desktop-loader tauri:build
+```
+
+The private signing key must remain outside the repository and be controlled by the release pipeline.
