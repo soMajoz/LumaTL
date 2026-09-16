@@ -34,6 +34,37 @@ export function isVersionAtLeast(current: string, minimum: string): boolean {
   return true;
 }
 
+export type AdapterCompatibilityResult =
+  | { ok: true; launcher_version: string }
+  | { ok: false; error: "adapter_metadata_required" | "adapter_mismatch" | "adapter_update_required" | "launcher_update_required"; required_adapter_version?: string; min_launcher_version?: string };
+
+export function negotiateAdapterCompatibility(input: {
+  adapter: EngineAdapterDescriptor;
+  launcher_version?: string;
+  adapter_id?: string;
+  adapter_version?: string;
+  requireMetadata: boolean;
+}): AdapterCompatibilityResult {
+  if (input.requireMetadata && (!input.launcher_version || !input.adapter_id || !input.adapter_version)) {
+    return { ok: false, error: "adapter_metadata_required" };
+  }
+  if (input.adapter_id && input.adapter_id !== input.adapter.adapter_id) {
+    return { ok: false, error: "adapter_mismatch" };
+  }
+  if (input.adapter_version && input.adapter_version !== input.adapter.adapter_version) {
+    return { ok: false, error: "adapter_update_required", required_adapter_version: input.adapter.adapter_version };
+  }
+  const launcherVersion = input.launcher_version?.trim() || currentLauncherVersion;
+  if (!isVersionAtLeast(launcherVersion, input.adapter.min_launcher_version)) {
+    return {
+      ok: false,
+      error: "launcher_update_required",
+      min_launcher_version: input.adapter.min_launcher_version,
+    };
+  }
+  return { ok: true, launcher_version: launcherVersion };
+}
+
 export function findEngineAdapter(engine: EngineId, adapterId?: string): EngineAdapterDescriptor | null {
   return engineAdapters.find((adapter) => adapter.engine === engine && (!adapterId || adapter.adapter_id === adapterId) && adapter.status === "active") ?? null;
 }

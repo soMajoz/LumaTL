@@ -5,7 +5,7 @@ import {
   type ReleaseApprovalRequest,
   type TranslationRelease,
 } from "@lumatl/shared-types";
-import { isVersionAtLeast } from "../apps/api-server/src/adapters";
+import { isVersionAtLeast, negotiateAdapterCompatibility } from "../apps/api-server/src/adapters";
 
 const draftRelease: TranslationRelease = {
   id: "release-draft",
@@ -30,6 +30,21 @@ describe("release approval policy", () => {
     expect(isVersionAtLeast("0.1.0", "0.1.0")).toBe(true);
     expect(isVersionAtLeast("0.1.10", "0.1.2")).toBe(true);
     expect(isVersionAtLeast("0.0.9", "0.1.0")).toBe(false);
+  });
+
+  it("requires adapter metadata in production negotiation", () => {
+    const adapter = {
+      adapter_id: "renpy-memory-provider",
+      engine: "renpy" as const,
+      adapter_version: "1.0.0",
+      min_launcher_version: "0.1.0",
+      provider_protocol: 1,
+      launch_strategy: "renpy_bootstrap_named_pipe" as const,
+      signed_release_sha256: "signature",
+      status: "active" as const,
+    };
+    expect(negotiateAdapterCompatibility({ adapter, requireMetadata: true })).toEqual({ ok: false, error: "adapter_metadata_required" });
+    expect(negotiateAdapterCompatibility({ adapter, launcher_version: "0.1.0", adapter_id: adapter.adapter_id, adapter_version: adapter.adapter_version, requireMetadata: true })).toEqual({ ok: true, launcher_version: "0.1.0" });
   });
   it("allows an assigned publisher to submit a draft for review", () => {
     expect(authorizeReleaseAction({

@@ -72,7 +72,7 @@ import { createProviderArtifact, createTranslationArtifactRepository, decodeBase
 import { createS3ArtifactRepositoryFromEnv } from "./s3-artifact-repository.js";
 import { validateManifest } from "@lumatl/shared-types";
 import { verifyLoaderUpdateManifest, verifyManifestSignature } from "../../../tools/package-builder/src/index.js";
-import { currentLauncherVersion, engineAdapters, findEngineAdapter, isVersionAtLeast } from "./adapters.js";
+import { engineAdapters, findEngineAdapter, negotiateAdapterCompatibility } from "./adapters.js";
 import { readApiRuntimeConfig } from "./config.js";
 import { InMemoryRateLimiter, positiveEnvNumber } from "./rate-limit.js";
 
@@ -1084,15 +1084,18 @@ app.post("/launch-sessions", async (request, reply) => {
   if (!adapter) return reply.code(409).send({ error: "engine_adapter_unavailable" });
   const identityErrors = validateGameIdentityRules(launchGame.identity_rules);
   if (identityErrors.length) return reply.code(409).send({ error: "game_identity_rules_required", details: identityErrors });
-  if (body.adapter_id && body.adapter_id !== adapter.adapter_id) return reply.code(409).send({ error: "adapter_mismatch" });
-  if (body.adapter_version && body.adapter_version !== adapter.adapter_version) return reply.code(409).send({ error: "adapter_update_required", required_adapter_version: adapter.adapter_version });
-  const launcherVersion = body.launcher_version?.trim() || currentLauncherVersion;
-  if (!isVersionAtLeast(launcherVersion, adapter.min_launcher_version)) {
+  const compatibility = negotiateAdapterCompatibility({
+    adapter,
+    launcher_version: body.launcher_version,
+    adapter_id: body.adapter_id,
+    adapter_version: body.adapter_version,
+    requireMetadata: process.env.NODE_ENV === "production",
+  });
+  if (!compatibility.ok) {
     return reply.code(409).send({
-      error: "launcher_update_required",
-      current_launcher_version: launcherVersion,
-      min_launcher_version: adapter.min_launcher_version,
-      adapter_id: adapter.adapter_id,
+      error: compatibility.error,
+      ...(compatibility.required_adapter_version ? { required_adapter_version: compatibility.required_adapter_version } : {}),
+      ...(compatibility.min_launcher_version ? { min_launcher_version: compatibility.min_launcher_version } : {}),
     });
   }
   const installation = body.installation_id
