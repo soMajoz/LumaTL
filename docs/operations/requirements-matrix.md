@@ -1,0 +1,34 @@
+# LumaTL requirements matrix
+
+Applicable checkpoint date: 2026-09-16.
+
+This matrix distinguishes repository evidence from checks that require external staging or a real Windows game process.
+
+| Requirement | Repository evidence | Status |
+| --- | --- | --- |
+| Exact original-game versions, no nearest-version fallback | `packages/shared-types` resolver, `tests/release-resolver.test.ts`, `tests/api-release-selection.test.ts`, launcher exact-version selection | Verified in repository |
+| Newest published release for the detected exact version | recency resolver tests and release workflow API tests | Verified in repository |
+| Bounded game discovery and manual-path confirmation | native discovery roots, Steam `libraryfolders.vdf`, Ren'Py adapter discovery tests | Verified in repository |
+| Engine/version/fingerprint/executable/title marker verification | native verifier, `validateGameIdentityRules`, Ren'Py fixture tests, pre-launch revalidation | Verified in repository |
+| Online entitlement/device check every translated launch | `/launch-sessions`, provider-grant authorization, auth launch tests | Verified in repository |
+| Four chat spaces and ACL | shared chat policy and catalog/support API tests | Verified in repository |
+| Customer/translator/publisher/reviewer/moderator/admin/super-admin roles | shared role model, auth repository, admin API tests | Verified in repository |
+| Role-specific title scopes | `staff_title_scopes`, scope hydration, publisher authorization regression test, admin scope editor | Verified in repository |
+| Publisher upload with independent approval | release workflow policy and API tests | Verified in repository |
+| Archive instead of publisher deletion, super-admin purge | archive migration, workflow tests, archive UI/API | Verified in repository |
+| Dynamic categories/games without launcher update | catalog repository/API tests and server-driven launcher catalog | Verified in repository |
+| New engine requires a signed adapter/launcher update | adapter descriptor, production metadata negotiation, native signed updater | Verified in repository; signed production artifact still live-gated |
+| Bug reports routed to title staff | bug report, notification, outbox and API tests | Verified in repository |
+| Approved game sources | source workflow and catalog/support API tests | Verified in repository |
+| Encrypted translation payload and no game-folder plaintext | AES-GCM, signed manifests, envelope/KMS, native provider, zeroization tests | Verified in repository; real Windows process still live-gated |
+| Native Named Pipe provider and one-time grant | provider protocol/native code and replay rejection tests | Verified in repository; real game integration still live-gated |
+| Auth logout/revocation and bounded retention | migration 011, expiry-aware revocation maps, logout tests, housekeeping | Verified in repository |
+| Production configuration fail-closed | `readApiRuntimeConfig` and API config tests | Verified in repository |
+| Rate limiting/readiness/housekeeping | migration 012, persistent limiter, `/ready`, tests | Verified in repository |
+| Reproducible encrypted package publishing | package-builder API/CLI, exact-version command, CLI tests | Verified in repository |
+| Backup/restore and PostgreSQL/S3/KMS behavior | production runbook and staging-smoke tool | Requires live staging |
+| Authenticode installer and clean Windows update install | native verification code and release runbook | Requires signed release + Windows VM |
+| Real Ren'Py process/heartbeat/crash QA | fixture and native lifecycle code | Requires Windows game-process staging |
+| Monitoring/alerting and visual/accessibility QA | operational runbook/CI foundation | Requires deployment QA |
+
+The matrix is intentionally not a production sign-off. Production sign-off requires completing every row marked “Requires live”.

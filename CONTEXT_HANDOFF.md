@@ -168,8 +168,8 @@ POST /chat/threads/:id/messages
 
 Latest local verification:
 
-- `pnpm test`: 32 test files, 109 tests passed.
-- Current post-checkpoint target after package publishing, scoped staff workspace, and adapter negotiation: 32 test files, 109 tests passed.
+- `pnpm test`: 32 test files, 110 tests passed.
+- Current post-checkpoint target after package publishing, scoped staff workspace, adapter negotiation, and fingerprint unification: 32 test files, 110 tests passed.
 - `pnpm typecheck`: passed.
 - `pnpm build`: API, admin panel, website, desktop, package-builder, and Ren'Py inspector passed.
 - `cargo fmt --manifest-path apps/desktop-loader/src-tauri/Cargo.toml -- --check`: passed.
@@ -198,6 +198,8 @@ The current environment does not provide Docker, `psql`, or a live PostgreSQL/S3
 
 Detailed operational procedures are in `docs/operations/production-runbook.md`.
 
+The requirement evidence matrix is in `docs/operations/requirements-matrix.md`.
+
 ## Working rules
 
 - Preserve user changes and do not use destructive git reset/checkout commands.
@@ -213,8 +215,8 @@ Detailed operational procedures are in `docs/operations/production-runbook.md`.
 ## Next working sequence
 
 1. Verify this handoff against current git state and run full quality gates.
-2. Add/fix live-staging harnesses where possible without inventing fake production evidence.
-3. Continue hardening admin/publisher release data management and artifact upload limits/progress.
+2. Run the staging smoke harness against real PostgreSQL/S3/KMS.
+3. Continue hardening admin/publisher release data management and artifact upload progress.
 4. Complete Windows-specific E2E process QA and deployment packaging.
 5. Update this file whenever the authoritative implementation or verification count changes.
 
