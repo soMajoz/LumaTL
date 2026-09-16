@@ -48,6 +48,9 @@ GET  /runtime/adapters
 POST /launch-sessions
 POST /launch-sessions/:id/provider-grant   # native host only, one-time
 POST /launch-sessions/:id/close
+GET  /installations
+POST /games/:id/installations
+POST /launch-sessions/:id/events
 GET  /catalog/taxonomy
 GET  /games/:id/sources
 POST /games/:id/sources

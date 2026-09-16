@@ -43,6 +43,7 @@ import { apiMigrations } from "./db/migrations.js";
 import { applyMigrations } from "./db/runner.js";
 import { claimLaunchArtifact, insertLaunchSession, insertRefreshToken, loadAuthStore, setTitleScope, setUserRole, updateLaunchSession, updateProviderTokenHash, upsertDevice } from "./db/auth-repository.js";
 import { insertAuditEvent } from "./db/audit-repository.js";
+import { insertLaunchJournal, loadInstallations, upsertInstallation } from "./db/installation-repository.js";
 import { insertBugReport, insertChatMessage, insertChatThread, insertNotification, insertSource, loadSupportStore, updateSourceStatus } from "./db/support-repository.js";
 import { assignGameCategory, catalogForTierFromStore, createCatalogStore, insertCategory, insertGame, loadCatalogStore, updateGameStatus } from "./db/catalog-repository.js";
 import {
@@ -71,6 +72,7 @@ const releaseStore = new Map<string, TranslationRelease>(demoTranslationReleases
 const approvalStore = new Map<string, ReleaseApprovalRequest>();
 const archiveStore = new Map<string, TranslationReleaseArchive>();
 const providerArtifactIssued = new Set<string>();
+const installationStore = new Map<string, import("@lumatl/shared-types").GameInstallation>();
 const artifactRepository: TranslationArtifactRepository = createTranslationArtifactRepository();
 const authSecret = process.env.LUMATL_AUTH_SECRET ?? "lumatl-development-secret-change-me";
 const persistencePool = process.env.DATABASE_URL && process.env.NODE_ENV !== "test" ? createPostgresPool() : null;
@@ -154,6 +156,18 @@ async function recordAudit(actorId: string, eventType: string, targetType: strin
   });
 }
 
+async function recordLaunchJournal(sessionId: string, userId: string, stage: import("@lumatl/shared-types").LaunchJournalStage, details: Record<string, unknown> = {}): Promise<void> {
+  if (!persistencePool) return;
+  await insertLaunchJournal(persistencePool, {
+    id: `journal-${randomUUID()}`,
+    launch_session_id: sessionId,
+    user_id: userId,
+    stage,
+    details,
+    created_at: new Date().toISOString(),
+  });
+}
+
 app.get("/health", async () => ({ ok: true, service: "lumatl-api" }));
 app.get("/runtime/adapters", async () => ({ adapters: engineAdapters }));
 app.post("/auth/login", async (request, reply) => {
@@ -184,6 +198,40 @@ app.get("/me", async (request, reply) => {
   const auth = authenticatedRequest(request);
   if (!auth) return reply.code(401).send({ error: "authentication_required" });
   return { ...auth.user, device: auth.device };
+});
+app.get("/installations", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  if (persistencePool) return { installations: await loadInstallations(persistencePool, auth.user.id, auth.device.id) };
+  return { installations: [...installationStore.values()].filter((installation) => installation.user_id === auth.user.id && installation.device_id === auth.device.id) };
+});
+app.post("/games/:id/installations", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  const gameId = (request.params as { id: string }).id;
+  if (!catalogStore.games.has(gameId)) return reply.code(404).send({ error: "game_not_found" });
+  const body = (request.body ?? {}) as Partial<{ device_id: string; path: string; executable_path: string; detected_version: string; fingerprint: string }>;
+  if (body.device_id !== auth.device.id || !body.path?.trim() || !body.executable_path?.trim() || !body.detected_version?.trim() || !body.fingerprint?.trim()) {
+    return reply.code(400).send({ error: "device_id, path, executable_path, detected_version and fingerprint are required" });
+  }
+  const now = new Date().toISOString();
+  const installation = {
+    id: `installation-${randomUUID()}`,
+    user_id: auth.user.id,
+    device_id: auth.device.id,
+    game_id: gameId,
+    path: body.path.trim(),
+    executable_path: body.executable_path.trim(),
+    detected_version: body.detected_version.trim(),
+    fingerprint: body.fingerprint.trim(),
+    status: "active" as const,
+    last_verified_at: now,
+    created_at: now,
+    updated_at: now,
+  };
+  installationStore.set(installation.id, installation);
+  if (persistencePool) await upsertInstallation(persistencePool, installation);
+  return reply.code(201).send({ installation });
 });
 app.get("/catalog", async (request) => {
   const auth = authenticatedRequest(request);
@@ -669,7 +717,7 @@ app.post("/launch-sessions", async (request, reply) => {
   const auth = authenticatedRequest(request);
   if (!auth) return reply.code(401).send({ error: "authentication_required" });
 
-  const body = (request.body ?? {}) as Partial<{ game_id: string; game_version: string; fingerprint: string; device_id: string }>;
+  const body = (request.body ?? {}) as Partial<{ game_id: string; game_version: string; fingerprint: string; device_id: string; installation_id: string }>;
   if (!body.game_id || !body.game_version || !body.device_id) {
     return reply.code(400).send({ error: "game_id, game_version and device_id are required" });
   }
@@ -677,6 +725,12 @@ app.post("/launch-sessions", async (request, reply) => {
   const launchGame = catalogStore.games.get(body.game_id);
   if (!launchGame) return reply.code(404).send({ error: "game not found" });
   if (!findEngineAdapter(launchGame.engine, launchGame.adapter_id)) return reply.code(409).send({ error: "engine_adapter_unavailable" });
+  const installation = body.installation_id
+    ? (persistencePool
+      ? (await loadInstallations(persistencePool, auth.user.id, auth.device.id)).find((candidate) => candidate.id === body.installation_id)
+      : installationStore.get(body.installation_id))
+    : undefined;
+  if (body.installation_id && (!installation || installation.game_id !== body.game_id || installation.status !== "active")) return reply.code(409).send({ error: "installation_invalid" });
 
   const selection = await resolveReleaseForRequest(body.game_id, body.game_version, body.fingerprint, auth.user.subscription_tier);
   if (!selection) return reply.code(404).send({ error: "game not found" });
@@ -687,17 +741,39 @@ app.post("/launch-sessions", async (request, reply) => {
     game_id: body.game_id,
     game_version: body.game_version,
     release_id: selection.release.id,
+    installation_id: installation?.id,
   });
+  await recordLaunchJournal(grant.session.id, auth.user.id, "session_created", { game_id: body.game_id, game_version: body.game_version });
   if (persistencePool) {
     const providerTokenHash = authStore.providerTokenHashes.get(grant.session.id);
     if (!providerTokenHash) return reply.code(500).send({ error: "launch_session_persistence_failed" });
     await insertLaunchSession(persistencePool, grant.session, providerTokenHash);
   }
+  await recordLaunchJournal(grant.session.id, auth.user.id, "entitlement_verified", { release_id: selection.release.id });
   return reply.code(201).send({
     session: grant.session,
     release: selection.release,
     online_check: { required: true, verified: true },
   });
+});
+app.post("/launch-sessions/:id/events", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  const sessionId = (request.params as { id: string }).id;
+  const session = authStore.launchSessions.get(sessionId);
+  if (!session || session.user_id !== auth.user.id || session.device_id !== auth.device.id) return reply.code(404).send({ error: "launch_session_not_found" });
+  const body = (request.body ?? {}) as { stage?: string; details?: Record<string, unknown> };
+  const stage = body.stage as import("@lumatl/shared-types").LaunchJournalStage;
+  if (!["provider_started", "game_started", "game_exited", "failed"].includes(stage)) return reply.code(400).send({ error: "invalid_launch_event" });
+  await recordLaunchJournal(session.id, auth.user.id, stage, body.details ?? {});
+  if (stage === "game_exited" || stage === "failed") {
+    const closed = closeLaunchSession(authStore, session.id, auth.user.id);
+    if (closed && persistencePool) {
+      const updated = authStore.launchSessions.get(session.id);
+      if (updated) await updateLaunchSession(persistencePool, updated);
+    }
+  }
+  return { ok: true };
 });
 app.post("/launch-sessions/:id/provider-grant", async (request, reply) => {
   const auth = authenticatedRequest(request);
@@ -718,6 +794,7 @@ app.post("/launch-sessions/:id/provider-grant", async (request, reply) => {
   } else {
     providerArtifactIssued.add(session.id);
   }
+  await recordLaunchJournal(session.id, auth.user.id, "artifact_claimed", { release_id: release.id });
   const providerSessionToken = rotateProviderSessionToken(authStore, session.id);
   if (!providerSessionToken) return reply.code(409).send({ error: "launch_session_expired" });
   if (persistencePool) await updateProviderTokenHash(persistencePool, session.id, hashOpaqueToken(providerSessionToken));

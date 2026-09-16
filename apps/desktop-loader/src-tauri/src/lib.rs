@@ -308,6 +308,9 @@ fn launch_game_internal(
     executable: String,
     pipe_name: String,
     session_token: String,
+    api_base_url: String,
+    access_token: String,
+    launch_session_id: String,
 ) -> Result<GameLaunchHandle, String> {
     if !pipe_name.starts_with(r"\\.\pipe\") || session_token.trim().is_empty() {
         return Err("provider launch grant is invalid".to_string());
@@ -344,9 +347,21 @@ fn launch_game_internal(
     let cleanup_bootstrap = bootstrap.clone();
     let cleanup_cache = bootstrap_cache.clone();
     thread::spawn(move || {
+        provider::post_launch_event(
+            &api_base_url,
+            &access_token,
+            &launch_session_id,
+            "game_started",
+        );
         let _ = child.wait();
         let _ = fs::remove_file(cleanup_bootstrap);
         let _ = fs::remove_file(cleanup_cache);
+        provider::post_launch_event(
+            &api_base_url,
+            &access_token,
+            &launch_session_id,
+            "game_exited",
+        );
     });
 
     Ok(GameLaunchHandle {
@@ -364,16 +379,37 @@ fn launch_translated_game(
     executable: String,
 ) -> Result<GameLaunchHandle, String> {
     let grant = provider::fetch_provider_grant(&api_base_url, &access_token, &launch_session_id)?;
-    let provider = provider::start(
+    let provider = match provider::start(
         grant.provider_session_token.clone(),
         grant.provider_artifact,
-    )?;
-    launch_game_internal(
+    ) {
+        Ok(provider) => provider,
+        Err(error) => {
+            provider::post_launch_event(&api_base_url, &access_token, &launch_session_id, "failed");
+            return Err(error);
+        }
+    };
+    provider::post_launch_event(
+        &api_base_url,
+        &access_token,
+        &launch_session_id,
+        "provider_started",
+    );
+    match launch_game_internal(
         game_path,
         executable,
         provider.pipe_name,
         grant.provider_session_token,
-    )
+        api_base_url.clone(),
+        access_token.clone(),
+        launch_session_id.clone(),
+    ) {
+        Ok(handle) => Ok(handle),
+        Err(error) => {
+            provider::post_launch_event(&api_base_url, &access_token, &launch_session_id, "failed");
+            Err(error)
+        }
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

@@ -11,4 +11,5 @@ export const apiMigrations: readonly ApiMigration[] = [
   { id: "005_release_archive", file: "migrations/005_release_archive.sql" },
   { id: "006_staff_title_scopes", file: "migrations/006_staff_title_scopes.sql" },
   { id: "007_engine_adapters", file: "migrations/007_engine_adapters.sql" },
+  { id: "008_installations_launch_journal", file: "migrations/008_installations_launch_journal.sql" },
 ];

@@ -253,7 +253,7 @@ export function authenticateAccessToken(store: AuthStore, token: string, secret:
 
 export function createLaunchSession(
   store: AuthStore,
-  input: { user_id: string; device_id: string; game_id: string; game_version: string; release_id: string },
+  input: { user_id: string; device_id: string; game_id: string; game_version: string; release_id: string; installation_id?: string },
   now = Date.now(),
 ): { session: LaunchSession; provider_session_token: string } {
   const providerSessionToken = `provider_${toBase64Url(randomBytes(32))}`;
@@ -264,6 +264,7 @@ export function createLaunchSession(
     game_id: input.game_id,
     game_version: input.game_version,
     release_id: input.release_id,
+    installation_id: input.installation_id,
     status: "active",
     created_at: new Date(now).toISOString(),
     expires_at: new Date(now + launchSessionLifetimeMs).toISOString(),

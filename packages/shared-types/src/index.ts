@@ -154,6 +154,45 @@ export type DeviceRecord = {
   last_seen_at: string;
 };
 
+export const installationStatuses = ["active", "invalid", "revoked"] as const;
+export type InstallationStatus = (typeof installationStatuses)[number];
+
+export type GameInstallation = {
+  id: string;
+  user_id: string;
+  device_id: string;
+  game_id: string;
+  path: string;
+  executable_path: string;
+  detected_version: string;
+  fingerprint: string;
+  status: InstallationStatus;
+  last_verified_at: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export const launchJournalStages = [
+  "session_created",
+  "entitlement_verified",
+  "artifact_claimed",
+  "provider_started",
+  "game_started",
+  "game_exited",
+  "session_closed",
+  "failed",
+] as const;
+export type LaunchJournalStage = (typeof launchJournalStages)[number];
+
+export type LaunchJournalEntry = {
+  id: string;
+  launch_session_id: string;
+  user_id: string;
+  stage: LaunchJournalStage;
+  details?: Record<string, unknown>;
+  created_at: string;
+};
+
 export type LaunchSession = {
   id: string;
   user_id: string;
@@ -161,6 +200,7 @@ export type LaunchSession = {
   game_id: string;
   game_version: string;
   release_id: string;
+  installation_id?: string;
   status: LaunchSessionStatus;
   created_at: string;
   expires_at: string;

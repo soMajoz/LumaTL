@@ -52,6 +52,22 @@ pub fn fetch_provider_grant(
         .map_err(|error| format!("could not decode translation artifact: {error}"))
 }
 
+pub fn post_launch_event(
+    api_base_url: &str,
+    access_token: &str,
+    launch_session_id: &str,
+    stage: &str,
+) {
+    let url = format!(
+        "{}/launch-sessions/{}/events",
+        api_base_url.trim_end_matches('/'),
+        launch_session_id
+    );
+    let _ = ureq::post(&url)
+        .set("Authorization", &format!("Bearer {access_token}"))
+        .send_json(serde_json::json!({ "stage": stage }));
+}
+
 #[cfg(windows)]
 mod windows_provider {
     use super::{ProviderArtifact, ProviderHandle};
@@ -194,7 +210,7 @@ mod windows_provider {
                 }
             }
         }
-        false
+        true
     }
 
     fn decrypt_artifact(artifact: ProviderArtifact) -> Result<HashMap<String, String>, String> {

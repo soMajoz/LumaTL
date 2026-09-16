@@ -19,6 +19,7 @@ describe("release workflow migration", () => {
       { id: "005_release_archive", file: "migrations/005_release_archive.sql" },
       { id: "006_staff_title_scopes", file: "migrations/006_staff_title_scopes.sql" },
       { id: "007_engine_adapters", file: "migrations/007_engine_adapters.sql" },
+      { id: "008_installations_launch_journal", file: "migrations/008_installations_launch_journal.sql" },
     ]);
   });
 
@@ -91,5 +92,14 @@ describe("release workflow migration", () => {
   it("keeps engine adapter requirements as explicit catalog metadata", () => {
     expect(readMigration("007_engine_adapters.sql")).toContain("adapter_id");
     expect(readMigration("007_engine_adapters.sql")).toContain("games_adapter_lookup");
+  });
+
+  it("persists verified installations and crash-safe launch journal stages", () => {
+    const sql = readMigration("008_installations_launch_journal.sql");
+    expect(sql).toContain("CREATE TABLE IF NOT EXISTS game_installations");
+    expect(sql).toContain("CREATE TABLE IF NOT EXISTS launch_journal");
+    expect(sql).toContain("installation_id");
+    expect(sql).toContain("game_started");
+    expect(sql).toContain("ON DELETE RESTRICT");
   });
 });

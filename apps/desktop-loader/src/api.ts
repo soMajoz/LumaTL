@@ -106,14 +106,35 @@ export function logout(): void {
   localStorage.removeItem("lumatl.device_id");
 }
 
-export async function createLaunchSession(input: { gameId: string; gameVersion: string; fingerprint?: string }): Promise<{ session: LaunchSession; release: { id: string }; online_check: { required: boolean; verified: boolean } }> {
+export async function createLaunchSession(input: { gameId: string; gameVersion: string; fingerprint?: string; installationId?: string }): Promise<{ session: LaunchSession; release: { id: string }; online_check: { required: boolean; verified: boolean } }> {
   const token = localStorage.getItem("lumatl.access_token");
   const deviceId = localStorage.getItem("lumatl.device_id");
   if (!token || !deviceId) throw new Error("authentication_required");
   return request("/launch-sessions", {
     method: "POST",
     headers: { authorization: `Bearer ${token}` },
-    body: JSON.stringify({ game_id: input.gameId, game_version: input.gameVersion, fingerprint: input.fingerprint, device_id: deviceId }),
+    body: JSON.stringify({ game_id: input.gameId, game_version: input.gameVersion, fingerprint: input.fingerprint, device_id: deviceId, installation_id: input.installationId }),
+  });
+}
+
+export async function registerInstallation(input: { gameId: string; path: string; executablePath: string; version: string; fingerprint: string }): Promise<{ id: string }> {
+  const token = localStorage.getItem("lumatl.access_token");
+  const deviceId = localStorage.getItem("lumatl.device_id");
+  if (!token || !deviceId) throw new Error("authentication_required");
+  return (await request<{ installation: { id: string } }>(`/games/${encodeURIComponent(input.gameId)}/installations`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}` },
+    body: JSON.stringify({ device_id: deviceId, path: input.path, executable_path: input.executablePath, detected_version: input.version, fingerprint: input.fingerprint }),
+  })).installation;
+}
+
+export async function postLaunchEvent(sessionId: string, stage: "provider_started" | "game_started" | "game_exited" | "failed", details: Record<string, unknown> = {}): Promise<void> {
+  const token = localStorage.getItem("lumatl.access_token");
+  if (!token) return;
+  await request(`/launch-sessions/${encodeURIComponent(sessionId)}/events`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}` },
+    body: JSON.stringify({ stage, details }),
   });
 }
 

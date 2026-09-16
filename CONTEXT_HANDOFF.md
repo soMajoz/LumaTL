@@ -80,6 +80,9 @@ GET  /updates/loader
 POST /launch-sessions
 POST /launch-sessions/:id/provider-grant
 POST /launch-sessions/:id/close
+GET  /installations
+POST /games/:id/installations
+POST /launch-sessions/:id/events
 POST /releases/:id/artifact
 GET  /catalog/taxonomy
 GET  /games/:id/sources

@@ -39,7 +39,7 @@ export async function loadAuthStore(client: AuthRepositoryClient, store: AuthSto
     `),
     client.query("SELECT id, user_id, name, fingerprint, status, first_seen_at, last_seen_at FROM devices"),
     client.query("SELECT token_hash, user_id, device_id, expires_at FROM refresh_tokens WHERE revoked_at IS NULL"),
-    client.query("SELECT id, user_id, device_id, game_id, game_version, release_id, status, created_at, expires_at, provider_token_hash FROM launch_sessions"),
+    client.query("SELECT id, user_id, device_id, game_id, game_version, release_id, installation_id, status, created_at, expires_at, provider_token_hash FROM launch_sessions"),
   ]);
 
   const rolesByUser = new Map<string, SystemRole[]>();
@@ -102,6 +102,7 @@ export async function loadAuthStore(client: AuthRepositoryClient, store: AuthSto
       game_id: String(row.game_id),
       game_version: String(row.game_version),
       release_id: String(row.release_id),
+      installation_id: row.installation_id ? String(row.installation_id) : undefined,
       status: row.status as LaunchSession["status"],
       created_at: iso(row.created_at),
       expires_at: iso(row.expires_at),
@@ -132,9 +133,9 @@ export async function insertRefreshToken(client: AuthRepositoryClient, token: st
 
 export async function insertLaunchSession(client: AuthRepositoryClient, session: LaunchSession, providerTokenHash: string): Promise<void> {
   await client.query(
-    `INSERT INTO launch_sessions (id, user_id, device_id, game_id, release_id, game_version, provider_token_hash, status, created_at, expires_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-    [session.id, session.user_id, session.device_id, session.game_id, session.release_id, session.game_version, providerTokenHash, session.status, session.created_at, session.expires_at],
+    `INSERT INTO launch_sessions (id, user_id, device_id, game_id, release_id, installation_id, game_version, provider_token_hash, status, created_at, expires_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+    [session.id, session.user_id, session.device_id, session.game_id, session.release_id, session.installation_id ?? null, session.game_version, providerTokenHash, session.status, session.created_at, session.expires_at],
   );
 }
 

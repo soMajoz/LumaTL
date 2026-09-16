@@ -23,6 +23,20 @@ describe("authenticated launch sessions", () => {
     expect(credentials.access_token).toEqual(expect.any(String));
     expect(credentials.device.id).toEqual(expect.any(String));
 
+    const installation = await app.inject({
+      method: "POST",
+      url: "/games/game-aurora/installations",
+      headers: { authorization: `Bearer ${credentials.access_token}` },
+      payload: {
+        device_id: credentials.device.id,
+        path: "C:\\Games\\Aurora",
+        executable_path: "C:\\Games\\Aurora\\Aurora.exe",
+        detected_version: "3",
+        fingerprint: "aurora-fingerprint",
+      },
+    });
+    expect(installation.statusCode).toBe(201);
+
     const refreshed = await app.inject({
       method: "POST",
       url: "/auth/refresh",
@@ -39,12 +53,13 @@ describe("authenticated launch sessions", () => {
         game_id: "game-aurora",
         game_version: "3",
         device_id: credentials.device.id,
+        installation_id: installation.json().installation.id,
       },
     });
 
     expect(launch.statusCode).toBe(201);
     expect(launch.json()).toMatchObject({
-      session: { game_id: "game-aurora", release_id: "aurora-v3-latest", status: "active" },
+      session: { game_id: "game-aurora", release_id: "aurora-v3-latest", installation_id: installation.json().installation.id, status: "active" },
       online_check: { required: true, verified: true },
     });
     expect(launch.json().provider_session_token).toBeUndefined();
@@ -72,6 +87,21 @@ describe("authenticated launch sessions", () => {
     });
     expect(replay.statusCode).toBe(409);
     expect(replay.json()).toEqual({ error: "provider_artifact_already_issued" });
+
+    const started = await app.inject({
+      method: "POST",
+      url: `/launch-sessions/${launch.json().session.id}/events`,
+      headers: { authorization: `Bearer ${credentials.access_token}` },
+      payload: { stage: "game_started", details: { process_id: 1234 } },
+    });
+    expect(started.statusCode).toBe(200);
+    const exited = await app.inject({
+      method: "POST",
+      url: `/launch-sessions/${launch.json().session.id}/events`,
+      headers: { authorization: `Bearer ${credentials.access_token}` },
+      payload: { stage: "game_exited" },
+    });
+    expect(exited.statusCode).toBe(200);
   });
 
   it("does not create a session for an uncovered game version", async () => {
