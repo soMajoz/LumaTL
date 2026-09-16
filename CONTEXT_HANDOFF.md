@@ -115,8 +115,8 @@ The package builder has RSA-SHA256 manifest signing/verification, SHA-256 file h
 Last test run:
 
 ```text
-Test Files  22 passed (22)
-Tests       75 passed (75)
+Test Files  24 passed (24)
+Tests       78 passed (78)
 ```
 
 Successful builds: desktop Vite, Tauri release, website, admin panel, API TypeScript, Ren'Py inspector and package-builder.

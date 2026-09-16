@@ -10,6 +10,7 @@ import type {
   GameIdentityRules,
   GameSource,
   GameSummary,
+  LoaderUpdateManifest,
   LaunchSession,
   SubscriptionTier,
 } from "@lumatl/shared-types";
@@ -19,6 +20,11 @@ const apiBase = (import.meta.env.VITE_LUMATL_API_URL as string | undefined) ?? "
 export type TaxonomyResponse = {
   categories: GameCategory[];
   filters: { tiers: SubscriptionTier[]; genres: string[] };
+};
+
+export type LoaderUpdateResponse = {
+  current_version: string;
+  update: LoaderUpdateManifest | null;
 };
 
 export type NativeCandidate = {
@@ -78,6 +84,10 @@ export async function loadCatalog(): Promise<GameSummary[]> {
 
 export async function loadTaxonomy(): Promise<TaxonomyResponse> {
   return request<TaxonomyResponse>("/catalog/taxonomy");
+}
+
+export async function loadLoaderUpdate(): Promise<LoaderUpdateResponse> {
+  return request<LoaderUpdateResponse>("/updates/loader");
 }
 
 export async function loadSources(gameId: string): Promise<GameSource[]> {

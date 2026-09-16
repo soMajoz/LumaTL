@@ -22,7 +22,7 @@ export function createCatalogStore(): CatalogStore {
 export async function loadCatalogStore(client: CatalogRepositoryClient, store: CatalogStore): Promise<void> {
   const [gameRows, categoryRows] = await Promise.all([
     client.query(`
-      SELECT g.id, g.title, g.slug, g.engine, g.adapter_id, g.status, g.cover_url, g.subscription_tier, g.translation_version,
+      SELECT g.id, g.title, g.slug, g.engine, g.adapter_id, g.identity_rules, g.status, g.cover_url, g.subscription_tier, g.translation_version,
              c.id AS category_id, c.name AS category_name
         FROM games g
         LEFT JOIN game_categories gc ON gc.game_id = g.id
@@ -43,6 +43,7 @@ export async function loadCatalogStore(client: CatalogRepositoryClient, store: C
       slug: String(row.slug),
       engine: row.engine as GameSummary["engine"],
       adapter_id: String(row.adapter_id ?? "renpy-memory-provider"),
+      identity_rules: (row.identity_rules ?? {}) as GameSummary["identity_rules"],
       genres: [],
       cover_url: String(row.cover_url ?? ""),
       subscription_tier: row.subscription_tier as SubscriptionTier,
@@ -72,9 +73,9 @@ export async function insertCategory(client: CatalogRepositoryClient, category: 
 
 export async function insertGame(client: CatalogRepositoryClient, game: GameSummary): Promise<void> {
   await client.query(
-    `INSERT INTO games (id, slug, title, engine, adapter_id, status, cover_url, subscription_tier, translation_version)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-    [game.id, game.slug, game.title, game.engine, game.adapter_id ?? "renpy-memory-provider", game.status, game.cover_url, game.subscription_tier, game.translation_version],
+    `INSERT INTO games (id, slug, title, engine, adapter_id, identity_rules, status, cover_url, subscription_tier, translation_version)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10)`,
+    [game.id, game.slug, game.title, game.engine, game.adapter_id ?? "renpy-memory-provider", JSON.stringify(game.identity_rules ?? {}), game.status, game.cover_url, game.subscription_tier, game.translation_version],
   );
 }
 
