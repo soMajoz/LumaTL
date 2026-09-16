@@ -24,6 +24,8 @@ pnpm --filter @lumatl/desktop-loader dev
 
 The MVP uses a local Windows named-pipe provider at game launch. Translation payloads are encrypted with AES-256-GCM, fetched once per launch by the native Tauri host, decrypted only in provider memory, and never written to the game folder. The launcher temporarily injects only a Ren'Py bootstrap hook and removes it when the game exits.
 
+If the launcher is interrupted, the native host removes a stale bootstrap only when its contents exactly match the checked-in LumaTL bootstrap. A foreign file with the same name is preserved and launch is blocked for review.
+
 ## Version-aware release selection
 
 The shared domain contract selects the newest eligible `published` translation release for the verified game version. The user chooses or confirms the game installation; the user does not choose a translation package.

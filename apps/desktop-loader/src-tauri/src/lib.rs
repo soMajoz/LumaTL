@@ -66,6 +66,9 @@ struct VerificationResult {
     executables: Vec<String>,
 }
 
+const LUMATL_BOOTSTRAP: &str =
+    include_str!("../../../../packages/renpy-adapter/bootstrap/lumatl_bootstrap.rpy");
+
 fn has_renpy_signal(path: &Path) -> bool {
     let game_dir = path.join("game");
     if !game_dir.is_dir() {
@@ -449,6 +452,26 @@ fn canonicalize_launch_target(
     Ok((canonical_root, canonical_executable))
 }
 
+fn prepare_bootstrap(root: &Path) -> Result<PathBuf, String> {
+    let bootstrap = root.join("game").join("zz_lumatl_bootstrap.rpy");
+    let bootstrap_cache = root.join("game").join("zz_lumatl_bootstrap.rpyc");
+    if bootstrap.exists() {
+        let existing = fs::read_to_string(&bootstrap)
+            .map_err(|_| "could not inspect an existing LumaTL bootstrap file".to_string())?;
+        if existing != LUMATL_BOOTSTRAP {
+            return Err("a non-LumaTL bootstrap file already exists in this game".to_string());
+        }
+        fs::remove_file(&bootstrap)
+            .map_err(|_| "could not remove a stale LumaTL bootstrap file".to_string())?;
+        let _ = fs::remove_file(&bootstrap_cache);
+    } else if bootstrap_cache.exists() {
+        return Err("a stale compiled LumaTL bootstrap cannot be verified safely".to_string());
+    }
+    fs::write(&bootstrap, LUMATL_BOOTSTRAP)
+        .map_err(|_| "could not prepare the temporary Ren'Py bootstrap".to_string())?;
+    Ok(bootstrap)
+}
+
 fn launch_game_internal(
     game_path: String,
     executable: String,
@@ -479,15 +502,8 @@ fn launch_game_internal(
         return Err(verification.reasons.join("; "));
     }
 
-    let bootstrap = root.join("game").join("zz_lumatl_bootstrap.rpy");
+    let bootstrap = prepare_bootstrap(&root)?;
     let bootstrap_cache = root.join("game").join("zz_lumatl_bootstrap.rpyc");
-    if bootstrap.exists() || bootstrap_cache.exists() {
-        return Err("a LumaTL bootstrap file already exists in this game".to_string());
-    }
-    const BOOTSTRAP: &str =
-        include_str!("../../../../packages/renpy-adapter/bootstrap/lumatl_bootstrap.rpy");
-    fs::write(&bootstrap, BOOTSTRAP)
-        .map_err(|_| "could not prepare the temporary Ren'Py bootstrap".to_string())?;
 
     let mut child = match Command::new(&executable)
         .current_dir(&root)
@@ -637,8 +653,10 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_steam_library_paths;
+    use super::{parse_steam_library_paths, prepare_bootstrap, LUMATL_BOOTSTRAP};
+    use std::fs::{create_dir_all, read_to_string, remove_dir_all, write};
     use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn parses_user_steam_library_paths_without_scanning_other_roots() {
@@ -667,5 +685,42 @@ mod tests {
         let roots = super::discovery_roots(&[r"D:\Games\Aurora".to_string()]);
         assert_eq!(roots[0].0, PathBuf::from(r"D:\Games\Aurora"));
         assert_eq!(roots[0].1, "known_installation");
+    }
+
+    #[test]
+    fn recovers_only_a_verified_stale_lumatl_bootstrap() {
+        let root = std::env::temp_dir().join(format!(
+            "lumatl-bootstrap-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        create_dir_all(root.join("game")).unwrap();
+        let bootstrap = root.join("game").join("zz_lumatl_bootstrap.rpy");
+        let cache = root.join("game").join("zz_lumatl_bootstrap.rpyc");
+        write(&bootstrap, LUMATL_BOOTSTRAP).unwrap();
+        write(&cache, b"stale-cache").unwrap();
+        let prepared = prepare_bootstrap(&root).unwrap();
+        assert_eq!(read_to_string(prepared).unwrap(), LUMATL_BOOTSTRAP);
+        assert!(!cache.exists());
+        remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn refuses_to_remove_a_foreign_bootstrap_file() {
+        let root = std::env::temp_dir().join(format!(
+            "lumatl-foreign-bootstrap-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        create_dir_all(root.join("game")).unwrap();
+        let bootstrap = root.join("game").join("zz_lumatl_bootstrap.rpy");
+        write(&bootstrap, b"foreign bootstrap").unwrap();
+        assert!(prepare_bootstrap(&root).unwrap_err().contains("non-LumaTL"));
+        assert_eq!(read_to_string(bootstrap).unwrap(), "foreign bootstrap");
+        remove_dir_all(root).unwrap();
     }
 }
