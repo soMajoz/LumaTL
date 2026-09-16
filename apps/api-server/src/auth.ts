@@ -53,6 +53,13 @@ export type LoginResult = {
   device: DeviceRecord;
 };
 
+export type CreateUserInput = {
+  email: string;
+  password: string;
+  role: SystemRole;
+  subscription_tier: SubscriptionTier;
+};
+
 const accessTokenLifetimeSeconds = 15 * 60;
 const refreshTokenLifetimeMs = 30 * 24 * 60 * 60 * 1000;
 const launchSessionLifetimeMs = 30 * 60 * 1000;
@@ -175,6 +182,18 @@ export function createAuthStore(): AuthStore {
     launchSessions: new Map(),
     providerTokenHashes: new Map(),
     processedSubscriptionEvents: new Set(),
+  };
+}
+
+export function createUserRecord(input: CreateUserInput, id = `user-${randomUUID()}`): AuthUserRecord {
+  return {
+    id,
+    email: input.email.trim().toLowerCase(),
+    password_hash: hashPassword(input.password),
+    subscription_tier: input.subscription_tier,
+    subscription_status: "active",
+    roles: [input.role],
+    assigned_game_ids: [],
   };
 }
 

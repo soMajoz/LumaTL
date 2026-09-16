@@ -8,6 +8,7 @@ import {
   closeLaunchSession,
   createAuthStore,
   createLaunchSession,
+  createUserRecord,
   expireSubscriptions as expireSubscriptionsInMemory,
   hashOpaqueToken,
   login,
@@ -44,7 +45,7 @@ import {
 import { createPostgresPool } from "./db/client.js";
 import { apiMigrations } from "./db/migrations.js";
 import { applyMigrations } from "./db/runner.js";
-import { claimLaunchArtifact, expireSubscriptions as expireSubscriptionsInDatabase, insertLaunchSession, insertRefreshToken, loadAuthStore, persistSubscriptionEvent, setTitleScope, setUserRole, updateLaunchSession, updateProviderTokenHash, upsertDevice } from "./db/auth-repository.js";
+import { claimLaunchArtifact, expireSubscriptions as expireSubscriptionsInDatabase, insertLaunchSession, insertRefreshToken, insertUser, loadAuthStore, persistSubscriptionEvent, setTitleScope, setUserRole, updateLaunchSession, updateProviderTokenHash, upsertDevice } from "./db/auth-repository.js";
 import { insertAuditEvent } from "./db/audit-repository.js";
 import { insertLaunchJournal, loadInstallations, upsertInstallation } from "./db/installation-repository.js";
 import { insertBugReport, insertChatMessage, insertChatThread, insertNotificationOutbox, insertSource, loadSupportStore, processNotificationOutbox, updateSourceStatus } from "./db/support-repository.js";
@@ -373,6 +374,23 @@ app.get("/admin/users", async (request, reply) => {
       subscription_status: user.subscription_status,
     })),
   };
+});
+app.post("/admin/users", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  if (!auth.user.roles.some((role) => role === "admin" || role === "super_admin")) return reply.code(403).send({ error: "admin_role_required" });
+  const body = (request.body ?? {}) as Partial<{ email: string; password: string; role: string; subscription_tier: string }>;
+  const role = body.role as SystemRole;
+  const tier = body.subscription_tier as (typeof subscriptionTiers)[number];
+  if (!body.email?.trim() || !body.password || !["customer", "translator", "publisher", "reviewer", "moderator"].includes(role) || !subscriptionTiers.includes(tier)) {
+    return reply.code(400).send({ error: "email, password, partner role and valid subscription tier are required" });
+  }
+  if ([...authStore.users.values()].some((user) => user.email === body.email!.trim().toLowerCase())) return reply.code(409).send({ error: "email_already_exists" });
+  const user = createUserRecord({ email: body.email, password: body.password, role, subscription_tier: tier });
+  if (persistencePool) await insertUser(persistencePool, user);
+  authStore.users.set(user.id, user);
+  await recordAudit(auth.user.id, "user_created", "user", user.id, { role, subscription_tier: tier });
+  return reply.code(201).send({ user: { id: user.id, email: user.email, roles: user.roles, subscription_tier: user.subscription_tier, assigned_game_ids: [] } });
 });
 app.patch("/admin/users/:id/roles/:role", async (request, reply) => {
   const auth = authenticatedRequest(request);

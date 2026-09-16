@@ -50,6 +50,8 @@ export default function Admin() {
   const [games, setGames] = useState<CatalogGame[]>([]);
   const [archives, setArchives] = useState<ReleaseArchive[]>([]);
   const [partners, setPartners] = useState<PartnerUser[]>([]);
+  const [partnerFormOpen, setPartnerFormOpen] = useState(false);
+  const [partnerForm, setPartnerForm] = useState({ email: "", password: "", role: "publisher", tier: "vip" });
   const [packageFormOpen, setPackageFormOpen] = useState(false);
   const [packageForm, setPackageForm] = useState({ game_id: "", game_version: "", translation_version: "", package_id: "", tier: "vip", manifest: "", ciphertext_base64: "", data_key_base64: "" });
   const [loading, setLoading] = useState(false);
@@ -140,6 +142,21 @@ export default function Admin() {
     });
     await reload();
   };
+  const createPartner = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!token) return;
+    try {
+      await request("/admin/users", token, {
+        method: "POST",
+        body: JSON.stringify({ email: partnerForm.email, password: partnerForm.password, role: partnerForm.role, subscription_tier: partnerForm.tier }),
+      });
+      setPartnerForm({ email: "", password: "", role: "publisher", tier: "vip" });
+      setPartnerFormOpen(false);
+      await reload();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Partner creation failed.");
+    }
+  };
   const uploadPackage = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!token) return;
@@ -211,7 +228,8 @@ export default function Admin() {
           <section className="approval-section"><div className="table-heading"><div><h3>Release archive</h3><span>Archived variants stay recoverable until super-admin purge</span></div><Archive size={18} /></div>
             {archives.length ? archives.slice(0, 12).map((archive) => <div className="approval-row" key={archive.id}><span><b>{gameName(releases.find((release) => release.id === archive.release_id)?.game_id ?? archive.release_id)}</b><small>{new Date(archive.archived_at).toLocaleDateString()} · by {archive.archived_by}{archive.reason ? ` · ${archive.reason}` : ""}</small></span>{user.roles.includes("super_admin") ? <button className="reject-button" onClick={() => void purgeArchive(archive)}><X size={13} />Purge</button> : <span className="date">Soft archive</span>}</div>) : <p className="empty-state">No archived release snapshots.</p>}
           </section>
-          <section className="approval-section"><div className="table-heading"><div><h3>Partner access</h3><span>Roles and title scopes are auditable and reversible</span></div><Users size={18} /></div>
+          <section className="approval-section"><div className="table-heading"><div><h3>Partner access</h3><span>Roles and title scopes are auditable and reversible</span></div><div><Users size={18} />{(user.roles.includes("admin") || user.roles.includes("super_admin")) && <button className="filter-button" onClick={() => setPartnerFormOpen((open) => !open)}><Plus size={12} />Partner</button>}</div></div>
+            {partnerFormOpen && <form className="partner-form" onSubmit={createPartner}><input required type="email" value={partnerForm.email} onChange={(event) => setPartnerForm({ ...partnerForm, email: event.target.value })} placeholder="partner@example.com" /><input required minLength={8} type="password" value={partnerForm.password} onChange={(event) => setPartnerForm({ ...partnerForm, password: event.target.value })} placeholder="Temporary password" /><select value={partnerForm.role} onChange={(event) => setPartnerForm({ ...partnerForm, role: event.target.value })}><option value="publisher">Publisher</option><option value="translator">Translator</option><option value="reviewer">Reviewer</option></select><select value={partnerForm.tier} onChange={(event) => setPartnerForm({ ...partnerForm, tier: event.target.value })}><option value="free">Free</option><option value="vip">VIP</option><option value="premium">Premium</option></select><button className="create-button" type="submit">Create partner</button></form>}
             {partners.filter((partner) => partner.roles.some((role) => ["translator", "publisher", "reviewer"].includes(role))).map((partner) => <div className="approval-row" key={partner.id}><span><b>{partner.email}</b><small>{partner.roles.join(", ")} · {partner.assigned_game_ids.length} assigned title(s)</small></span><div className="partner-actions">{user.roles.includes("super_admin") && <button className="filter-button" onClick={() => void toggleRole(partner, "reviewer")}>{partner.roles.includes("reviewer") ? "Revoke reviewer" : "Grant reviewer"}</button>}{games.slice(0, 3).map((game) => <button className="filter-button" key={game.id} onClick={() => void toggleScope(partner, game.id, partner.roles.includes("translator") ? "translator" : "publisher")}>{partner.assigned_game_ids.includes(game.id) ? `Revoke ${game.title}` : `Assign ${game.title}`}</button>)}</div></div>)}
             {!partners.some((partner) => partner.roles.some((role) => ["translator", "publisher", "reviewer"].includes(role))) && <p className="empty-state">No assigned partner accounts.</p>}
           </section>

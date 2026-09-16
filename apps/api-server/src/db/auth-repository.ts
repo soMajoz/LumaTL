@@ -1,11 +1,9 @@
-import type { AuthStore } from "../auth.js";
-import { hashOpaqueToken, type AuthUserRecord } from "../auth.js";
+import type { AuthStore, AuthUserRecord } from "../auth.js";
+import { hashOpaqueToken } from "../auth.js";
 import type { DeviceRecord, LaunchSession, SubscriptionEvent, SubscriptionStatus, SubscriptionTier, SystemRole } from "@lumatl/shared-types";
+import { withTransaction, type TransactionClient } from "./transaction.js";
 
-export type AuthRepositoryClient = {
-  query(text: string, values?: readonly unknown[]): Promise<{ rows: readonly Record<string, unknown>[] }>;
-  connect?: () => Promise<{ query(text: string, values?: readonly unknown[]): Promise<{ rows: readonly Record<string, unknown>[] }>; release(): void }>;
-};
+export type AuthRepositoryClient = TransactionClient;
 
 function iso(value: unknown): string {
   return new Date(String(value)).toISOString();
@@ -114,6 +112,20 @@ export async function loadAuthStore(client: AuthRepositoryClient, store: AuthSto
   }
 }
 
+export async function insertUser(client: AuthRepositoryClient, user: AuthUserRecord): Promise<void> {
+  await withTransaction(client, async (runner) => {
+    await runner.query(
+      "INSERT INTO users (id, email, password_hash, active) VALUES ($1, $2, $3, TRUE)",
+      [user.id, user.email, user.password_hash],
+    );
+    await runner.query("INSERT INTO user_roles (user_id, role) VALUES ($1, $2)", [user.id, user.roles[0] ?? "customer"]);
+    await runner.query(
+      "INSERT INTO subscriptions (id, user_id, tier, status, starts_at) VALUES ($1, $2, $3, $4, NOW())",
+      [`subscription-${user.id}`, user.id, user.subscription_tier, user.subscription_status],
+    );
+  });
+}
+
 export async function upsertDevice(client: AuthRepositoryClient, device: DeviceRecord): Promise<void> {
   await client.query(
     `INSERT INTO devices (id, user_id, name, fingerprint, status, first_seen_at, last_seen_at)
@@ -186,10 +198,7 @@ export async function setTitleScope(client: AuthRepositoryClient, userId: string
 }
 
 export async function persistSubscriptionEvent(client: AuthRepositoryClient, event: SubscriptionEvent): Promise<boolean> {
-  const connection = client.connect ? await client.connect() : null;
-  const runner = connection ?? client;
-  try {
-  await runner.query("BEGIN");
+  return withTransaction(client, async (runner) => {
   const inserted = await runner.query(
     `INSERT INTO subscription_events (event_id, provider, user_id, tier, status, provider_reference, ends_at)
      VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -198,10 +207,8 @@ export async function persistSubscriptionEvent(client: AuthRepositoryClient, eve
     [event.event_id, event.provider, event.user_id, event.tier, event.status, event.provider_reference ?? null, event.ends_at ?? null],
   );
   if (inserted.rows.length === 0) {
-    await runner.query("ROLLBACK");
     return false;
   }
-  try {
   await runner.query(
     `INSERT INTO subscriptions (id, user_id, tier, status, provider, provider_reference, starts_at, ends_at)
      VALUES ($1, $2, $3, $4, $5, $6, NOW(), $7)
@@ -210,15 +217,8 @@ export async function persistSubscriptionEvent(client: AuthRepositoryClient, eve
            provider_reference = EXCLUDED.provider_reference, ends_at = EXCLUDED.ends_at, updated_at = NOW()`,
     [`subscription-event-${event.event_id}`, event.user_id, event.tier, event.status, event.provider, event.provider_reference ?? null, event.ends_at ?? null],
   );
-  await runner.query("COMMIT");
   return true;
-  } catch (error) {
-    await runner.query("ROLLBACK");
-    throw error;
-  }
-  } finally {
-    connection?.release();
-  }
+  });
 }
 
 export async function expireSubscriptions(client: AuthRepositoryClient, now: string): Promise<string[]> {

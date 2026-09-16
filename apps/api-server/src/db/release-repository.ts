@@ -1,8 +1,7 @@
 import type { EngineId, ReleaseApprovalRequest, TranslationRelease, TranslationReleaseArchive } from "@lumatl/shared-types";
+import { withTransaction, type TransactionClient } from "./transaction.js";
 
-export type ReleaseRepositoryClient = {
-  query(text: string, values?: readonly unknown[]): Promise<{ rows: readonly Record<string, unknown>[] }>;
-};
+export type ReleaseRepositoryClient = TransactionClient;
 
 function mapReleaseRows(rows: readonly Record<string, unknown>[]): TranslationRelease[] {
   const releases = new Map<string, TranslationRelease>();
@@ -51,17 +50,19 @@ export function loadAllReleases(client: ReleaseRepositoryClient): Promise<Transl
 }
 
 export async function insertRelease(client: ReleaseRepositoryClient, release: TranslationRelease): Promise<void> {
-  await client.query(
-    `INSERT INTO translation_releases
-      (id, game_id, created_by, package_id, translation_version, tier, status, release_sequence, published_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-    [release.id, release.game_id, release.created_by, release.package_id, release.translation_version, release.tier, release.status, release.release_sequence, release.published_at],
-  );
-  await client.query(
-    `INSERT INTO release_compatibilities (id, release_id, kind, game_version, fingerprint)
-     VALUES ($1, $2, $3, $4, $5)`,
-    [`compat-${release.id}`, release.id, release.compatibility.kind, release.compatibility.kind === "exact" ? release.compatibility.game_version : null, release.compatibility.kind === "fingerprint" ? release.compatibility.value : null],
-  );
+  await withTransaction(client, async (runner) => {
+    await runner.query(
+      `INSERT INTO translation_releases
+        (id, game_id, created_by, package_id, translation_version, tier, status, release_sequence, published_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [release.id, release.game_id, release.created_by, release.package_id, release.translation_version, release.tier, release.status, release.release_sequence, release.published_at],
+    );
+    await runner.query(
+      `INSERT INTO release_compatibilities (id, release_id, kind, game_version, fingerprint)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [`compat-${release.id}`, release.id, release.compatibility.kind, release.compatibility.kind === "exact" ? release.compatibility.game_version : null, release.compatibility.kind === "fingerprint" ? release.compatibility.value : null],
+    );
+  });
 }
 
 export async function updateReleaseStatus(client: ReleaseRepositoryClient, release: TranslationRelease): Promise<void> {
