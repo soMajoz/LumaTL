@@ -318,8 +318,19 @@ fn steam_library_roots() -> Vec<(PathBuf, &'static str, &'static str)> {
     roots
 }
 
-fn discovery_roots() -> Vec<(PathBuf, &'static str, &'static str)> {
-    let mut roots = steam_library_roots();
+fn discovery_roots(known_paths: &[String]) -> Vec<(PathBuf, &'static str, &'static str)> {
+    let mut roots: Vec<(PathBuf, &'static str, &'static str)> = known_paths
+        .iter()
+        .filter(|path| !path.trim().is_empty())
+        .map(|path| {
+            (
+                PathBuf::from(path),
+                "known_installation",
+                "Previously confirmed installation",
+            )
+        })
+        .collect();
+    roots.extend(steam_library_roots());
     for (variable, label) in [("PROGRAMFILES(X86)", "Steam"), ("PROGRAMFILES", "Steam")] {
         if let Ok(base) = env::var(variable) {
             roots.push((
@@ -359,9 +370,10 @@ fn discovery_roots() -> Vec<(PathBuf, &'static str, &'static str)> {
 }
 
 #[tauri::command]
-fn discover_game_candidates() -> Vec<DiscoveryCandidate> {
+fn discover_game_candidates(known_paths: Option<Vec<String>>) -> Vec<DiscoveryCandidate> {
     let mut results = Vec::new();
-    for (root, source, label) in discovery_roots() {
+    let known_paths = known_paths.unwrap_or_default();
+    for (root, source, label) in discovery_roots(&known_paths) {
         if let Some(found) = candidate(&root, source, label) {
             results.push(found);
             continue;
@@ -626,6 +638,7 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::parse_steam_library_paths;
+    use std::path::PathBuf;
 
     #[test]
     fn parses_user_steam_library_paths_without_scanning_other_roots() {
@@ -647,5 +660,12 @@ mod tests {
             paths[1].to_string_lossy(),
             r"D:\SteamLibrary\steamapps\common"
         );
+    }
+
+    #[test]
+    fn keeps_known_installations_as_bounded_direct_candidates() {
+        let roots = super::discovery_roots(&[r"D:\Games\Aurora".to_string()]);
+        assert_eq!(roots[0].0, PathBuf::from(r"D:\Games\Aurora"));
+        assert_eq!(roots[0].1, "known_installation");
     }
 }

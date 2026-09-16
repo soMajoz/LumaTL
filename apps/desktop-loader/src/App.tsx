@@ -117,7 +117,12 @@ function GameModal({ game, onClose }: { game: Game; onClose: () => void }) {
 
   const scan = async () => {
     setStatus("Checking known game libraries…");
-    const found = await discoverGameCandidates();
+    const knownInstallations = await loadInstallations().catch(() => []);
+    const found = await discoverGameCandidates(
+      knownInstallations
+        .filter((installation) => installation.game_id === game.id && installation.status === "active")
+        .map((installation) => installation.path),
+    );
     setCandidates(found);
     setStatus(found.length ? "Review the detected folder before using it." : "No verified candidate found. Enter the game folder below.");
   };

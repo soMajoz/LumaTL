@@ -80,7 +80,7 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 
 - Tauri React catalog UI with dynamic categories, filters, sources, bug report form, chat view, profile and settings.
 - Exact-version availability is shown after native game verification; no translation picker is shown.
-- Native game discovery is bounded to known/default roots and Steam `libraryfolders.vdf` roots, with one-level inspection.
+- Native game discovery is bounded to previously confirmed installation paths, known/default roots, and Steam `libraryfolders.vdf` roots, with one-level inspection.
 - Manual folder paths pass through the same verification.
 - Native verification checks Ren'Py signals, exact version, fingerprint, title executable names and required marker files.
 - Registered installation is revalidated immediately before launch.
@@ -177,6 +177,7 @@ Latest local verification:
 - `cargo fmt --manifest-path apps/desktop-loader/src-tauri/Cargo.toml -- --check`: passed.
 - `cargo test --manifest-path apps/desktop-loader/src-tauri/Cargo.toml`: passed.
 - `cargo check --manifest-path apps/desktop-loader/src-tauri/Cargo.toml`: passed.
+- Native launcher tests: 5 passed, including known-installation and Steam-root discovery.
 - `git diff --check`: passed at the last clean checkpoint.
 
 The repository has a Windows CI workflow at `.github/workflows/quality.yml`.

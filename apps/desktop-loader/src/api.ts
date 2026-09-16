@@ -284,9 +284,9 @@ export async function sendChatMessage(threadId: string, body: string): Promise<C
   return (await request<{ message: ChatMessage }>(`/chat/threads/${encodeURIComponent(threadId)}/messages`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ body }) })).message;
 }
 
-export async function discoverGameCandidates(): Promise<NativeCandidate[]> {
+export async function discoverGameCandidates(knownPaths: string[] = []): Promise<NativeCandidate[]> {
   try {
-    return await invoke<NativeCandidate[]>("discover_game_candidates");
+    return await invoke<NativeCandidate[]>("discover_game_candidates", { knownPaths });
   } catch {
     return [];
   }

@@ -67,6 +67,8 @@ For each title:
 
 Scopes are intentionally role-specific. A translator scope does not grant publisher approval or publication rights.
 
+After a user confirms an installation, its path is retained as a bounded `known_installation` discovery root on that device. It is checked directly on the next scan; LumaTL does not broaden discovery into a full-disk search.
+
 ## Translation release flow
 
 1. Build an encrypted artifact with `tools/package-builder`.
@@ -138,6 +140,8 @@ POST /admin/artifacts/:packageId/rewrap
 3. Verify the artifact ciphertext hash is unchanged after rewrap.
 4. Keep the previous key available until every object has been rewrapped and restored successfully.
 5. Record the rotation in the audit log and then disable the old key according to the retention policy.
+
+Super-admin archive purge requires a non-empty reason and deletes the encrypted artifact object before removing the archive snapshot. A failed storage delete leaves the archive visible and returns an error; the audit event records the purge reason.
 
 ## Launcher release
 

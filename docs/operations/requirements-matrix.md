@@ -8,14 +8,14 @@ This matrix distinguishes repository evidence from checks that require external 
 | --- | --- | --- |
 | Exact original-game versions, no nearest-version fallback | `packages/shared-types` resolver, `tests/release-resolver.test.ts`, `tests/api-release-selection.test.ts`, launcher exact-version selection | Verified in repository |
 | Newest published release for the detected exact version | recency resolver tests and release workflow API tests | Verified in repository |
-| Bounded game discovery and manual-path confirmation | native discovery roots, Steam `libraryfolders.vdf`, Ren'Py adapter discovery tests | Verified in repository |
+| Bounded game discovery and manual-path confirmation | native discovery roots, previously confirmed installation paths, Steam `libraryfolders.vdf`, Ren'Py adapter discovery tests | Verified in repository |
 | Engine/version/fingerprint/executable/title marker verification | native verifier, `validateGameIdentityRules`, Ren'Py fixture tests, pre-launch revalidation | Verified in repository |
 | Online entitlement/device check every translated launch | `/launch-sessions`, provider-grant authorization, auth launch tests | Verified in repository |
 | Four chat spaces and ACL | shared chat policy and catalog/support API tests | Verified in repository |
 | Customer/translator/publisher/reviewer/moderator/admin/super-admin roles | shared role model, auth repository, admin API tests | Verified in repository |
 | Role-specific title scopes | `staff_title_scopes`, scope hydration, publisher authorization regression test, admin scope editor | Verified in repository |
 | Publisher upload with independent approval | release workflow policy and API tests | Verified in repository |
-| Archive instead of publisher deletion, super-admin purge | archive migration, workflow tests, archive UI/API | Verified in repository |
+| Archive instead of publisher deletion, super-admin purge | archive migration, workflow tests, archive UI/API, required purge reason, artifact delete contract | Verified in repository |
 | Dynamic categories/games without launcher update | catalog repository/API tests and server-driven launcher catalog | Verified in repository |
 | New engine requires a signed adapter/launcher update | adapter descriptor, production metadata negotiation, native signed updater | Verified in repository; signed production artifact still live-gated |
 | Bug reports routed to title staff | bug report, notification, outbox and API tests | Verified in repository |
