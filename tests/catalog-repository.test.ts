@@ -1,7 +1,43 @@
 import { describe, expect, it } from "vitest";
-import { insertGameWithCategories, type CatalogRepositoryClient } from "../apps/api-server/src/db/catalog-repository";
+import { createCatalogStore, insertGameWithCategories, loadCatalogStore, type CatalogRepositoryClient } from "../apps/api-server/src/db/catalog-repository";
 
 describe("catalog repository transactions", () => {
+  it("treats persistent catalog metadata as authoritative over demo defaults", async () => {
+    const store = createCatalogStore();
+    const client: CatalogRepositoryClient = {
+      async query(text) {
+        if (text.includes("FROM games")) {
+          return {
+            rows: [{
+              id: "game-aurora",
+              title: "Aurora Production",
+              slug: "aurora-production",
+              engine: "renpy",
+              adapter_id: "renpy-memory-provider",
+              identity_rules: { executable_names: ["Production.exe"], required_files: ["game/prod.marker"] },
+              status: "archived",
+              cover_url: "https://cdn.example/aurora.png",
+              subscription_tier: "vip",
+              translation_version: "9.0.0",
+              category_id: "category-drama",
+              category_name: "Drama",
+            }],
+          };
+        }
+        return { rows: [{ id: "category-drama", slug: "drama", name: "Drama", sort_order: 10, active: true }] };
+      },
+    };
+    await loadCatalogStore(client, store);
+    expect(store.games.get("game-aurora")).toMatchObject({
+      title: "Aurora Production",
+      slug: "aurora-production",
+      status: "archived",
+      subscription_tier: "vip",
+      translation_version: "9.0.0",
+      identity_rules: { executable_names: ["Production.exe"] },
+    });
+  });
+
   it("inserts a game and category links atomically", async () => {
     const queries: string[] = [];
     const client: CatalogRepositoryClient = {

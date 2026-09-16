@@ -36,14 +36,14 @@ export async function loadCatalogStore(client: CatalogRepositoryClient, store: C
   for (const row of gameRows.rows) {
     const id = String(row.id);
     const existing = store.games.get(id);
-    const game: GameSummary = existing ?? {
+    const game: GameSummary = {
       id,
       title: String(row.title),
       slug: String(row.slug),
       engine: row.engine as GameSummary["engine"],
       adapter_id: String(row.adapter_id ?? "renpy-memory-provider"),
       identity_rules: (row.identity_rules ?? {}) as GameSummary["identity_rules"],
-      genres: [],
+      genres: existing?.genres ?? [],
       cover_url: String(row.cover_url ?? ""),
       subscription_tier: row.subscription_tier as SubscriptionTier,
       status: row.status as GameSummary["status"],
