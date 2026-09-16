@@ -1,176 +1,216 @@
-# LumaTL: context handoff
+# LumaTL context handoff
 
-## Product
+## Current checkpoint
 
-LumaTL ("light for translated stories") is a Windows-first, closed subscription loader for translations of Ren'Py games, visual novels and doujinshi.
+Date: 2026-09-16
 
-Fixed decisions:
+Repository: `git@github.com:soMajoz/LumaTL.git`
 
-- Brand: `LumaTL`.
-- Plans: `Free`, `VIP`, `Premium`, ordered Free < VIP < Premium.
-- First engine: Ren'Py only.
-- Loader never downloads original game files.
-- MVP should connect translation during game launch and avoid unpacking translation files into the game folder.
-- Runtime strategy: local memory/runtime provider.
-- Current bridge: Windows Named Pipe provider with a native-only provider grant.
-- Remaining runtime work: signed update installation, zeroization and end-to-end Ren'Py process QA.
-- Visual language: premium private catalog, dark ink background, pale text, luminous cyan, warm gold, restrained coral, moon/orbit/glyph associations.
-- First loader screen after login: library/catalog.
+Worktree: `E:\LumaTranslate\.worktrees\version-release-foundation`
 
-## Workspace
+Branch: `feature/version-release-foundation`
 
-Current project path:
+The branch is expected to stay synchronized with `origin/feature/version-release-foundation`.
 
-`E:\LumaTranslate`
+## Product decisions
 
-The old path `C:\Users\gagar\OneDrive\Рабочий стол\TranslateManager` was not found after Windows reinstall. The project was recreated in the current workspace.
+- LumaTL is a Windows-first, closed subscription launcher for translations.
+- Original game files are never downloaded or distributed.
+- The first supported engine is Ren'Py.
+- Translations are connected at runtime and plaintext translation files are never unpacked into the game directory.
+- Customer tiers are `free`, `vip`, and `premium`.
+- Translation selection is automatic. The user confirms a game installation, not a translation package.
+- The installed original-game version must match a published translation exactly. If only `2.1.2` and `3` exist, version `2` has no translation; version `3` receives the newest published release targeting `3`.
+- Every translated launch performs a fresh online entitlement, device, installation, fingerprint, identity-rule, launcher-version, and adapter-version check.
+- Publisher changes require independent approval. Publisher removal is archive/withdrawal, never ordinary physical deletion.
+- DLL injection, memory patching, executable patching, protection bypass, and distributing original games are explicit non-goals.
 
 ## Stack
 
 - pnpm workspaces
-- TypeScript
-- React + Vite + Tauri 2 + Rust desktop loader
-- Next.js website
-- Next.js admin panel
-- Fastify API server
+- TypeScript, React, Vite
+- Tauri 2 and Rust desktop loader
+- Fastify API
+- Next.js website and admin panel
+- PostgreSQL persistence
+- S3-compatible encrypted artifact storage
 - Vitest tests
-- Planned production services: PostgreSQL, S3-compatible storage, Stripe-compatible billing abstraction
+- Ren'Py adapter and package-builder tools
 
-Environment verified after reinstall:
+## Implemented backend
 
-- Node `v24.18.1`
-- pnpm `9.15.4`
-- Rust `1.96.0`
-- Cargo `1.96.0`
-- Tauri CLI `2.x`
+- Ordered PostgreSQL migrations `001` through `012`, checksum validation, transactional migration runner.
+- Users, roles, subscriptions, devices, refresh-token hashes, launch sessions, installations, launch journal.
+- Roles: `customer`, `translator`, `publisher`, `reviewer`, `moderator`, `admin`, `super_admin`.
+- Role-specific title scopes: translator/publisher/reviewer rights are kept separately.
+- Publisher release lifecycle:
+  `uploaded -> validating -> pending_review -> approved -> published`.
+- Approval requests for publish, withdraw, archive, and restore.
+- Archive snapshots and super-admin-only purge with audit event.
+- Dynamic catalog games/categories and server-driven adapter metadata.
+- Required game identity rules: expected executable names and required relative marker files.
+- Game sources with publisher proposal and admin approval.
+- Bug reports with exact game version/release, diagnostic consent, title-routed notifications.
+- Four chat spaces: administration, publishers, users, moderation, with role ACL.
+- Billing webhook HMAC verification and event idempotency.
+- Subscription expiry reconciliation.
+- Notification outbox with retryable database processing.
+- `/health` liveness and `/ready` PostgreSQL readiness.
+- Configurable rate limits for authentication, webhooks, reports, artifact uploads, launches, and chat writes.
+- Housekeeping for expired launch sessions, auth revocations, and rate-limit windows.
+- Production startup fails closed without strong secrets, PostgreSQL, verification keys, artifact storage/encryption, webhook secret, and allowed browser origins.
+- Logout revokes current access session and refresh token; expired-access logout can still revoke refresh token.
 
-## Project areas
+## Implemented artifact protection
 
-- `apps/desktop-loader`: catalog UI, filters, installed/update states, game detail modal, profile, settings, Tauri shell.
-- `apps/web-site`: LumaTL public page, catalog preview and Free/VIP/Premium plans.
-- `apps/admin-panel`: package/release dashboard with Draft, Internal test and Published states.
-- `apps/api-server`: Fastify demo API and catalog domain data.
-- `packages/shared-types`: tiers, package manifest, encrypted payload types, access rules and validation.
-- `packages/shared-ui`: brand constants and color tokens.
-- `packages/renpy-adapter`: Ren'Py folder detection and launch plan.
-- `packages/renpy-adapter/bootstrap/lumatl_bootstrap.rpy`: runtime translation hook.
-- `tools/package-builder`: manifest signing, file hashing and manifest writing.
-- `tools/renpy-inspector`: CLI for inspecting a Ren'Py folder.
-- `tests`: access rules, manifest validation and Ren'Py adapter tests.
-- `assets/brand/lumatl-logo.svg`: LumaTL logo.
-- `outputs`: earlier desktop/mobile visual previews.
+- AES-256-GCM encrypted translation payloads.
+- RSA-SHA256 manifest signatures.
+- Per-release data encryption keys.
+- Local envelope wrapping or AWS KMS envelope encryption.
+- S3/R2/MinIO-compatible repository with server-side AES256 or AWS KMS encryption.
+- KMS rewrap endpoint for existing artifact envelopes.
+- One-time per-launch ephemeral re-encryption grant and short-lived provider token.
+- Native-only provider grant; raw provider token is not returned through React launch-session response.
+- Server temporary plaintext/DEK buffers are zeroized after re-encryption.
+- File artifact writes use temporary `.part` files and atomic rename.
 
-## Current implementation
+## Implemented desktop/runtime
 
-Shared manifest validation checks package id, game id, engine, signature, tier, install strategy, required game version, encrypted payload hash and safe relative file paths.
+- Tauri React catalog UI with dynamic categories, filters, sources, bug report form, chat view, profile and settings.
+- Exact-version availability is shown after native game verification; no translation picker is shown.
+- Native game discovery is bounded to known/default roots and Steam `libraryfolders.vdf` roots, with one-level inspection.
+- Manual folder paths pass through the same verification.
+- Native verification checks Ren'Py signals, exact version, fingerprint, title executable names and required marker files.
+- Registered installation is revalidated immediately before launch.
+- Windows Named Pipe provider with randomized pipe name and session-token authentication.
+- Temporary Ren'Py bootstrap is removed after game exit.
+- Provider heartbeat lease; repeated failed heartbeat kills the game process.
+- Provider stop signal wakes blocked pipe lifecycle and zeroizes translation map, keys, plaintext buffers, and session token.
+- Native runtime reports launcher version, adapter id, and adapter version.
+- Server rejects incompatible launcher/adapter versions.
+- Native signed launcher update flow verifies embedded RSA public key, manifest signature, HTTPS, version/minimum version, installer extension, 512 MiB maximum, and SHA-256 before starting MSI/EXE.
+- Release Tauri builds fail if `LUMATL_LOADER_UPDATE_PUBLIC_KEY_PEM` is missing.
 
-The Ren'Py adapter checks `game/`, `.rpa`, `.rpy`, `.rpyc`, `.py` and executable signals. Its launch plan sets `RENPY_LANGUAGE`, `RENPY_SEARCHPATH`, `LUMATL_PIPE_NAME` and `LUMATL_MEMORY_PROVIDER`. It returns `translationFileOperations: []` to preserve the no-unpack strategy.
+## Implemented administration
 
-The API currently has demo and foundation endpoints:
+- Admin panel login with refresh-token support.
+- Live release, approval, bug-report, notification, archive, catalog, and partner views.
+- Encrypted artifact upload form.
+- Partner creation, role management, role-specific title scope management.
+- Title identity-rule editor.
+- Super-admin archive purge action.
+
+## API surface
+
+Important routes:
 
 ```text
 GET  /health
+GET  /ready
 GET  /runtime/adapters
-POST /billing/webhooks/:provider
-POST /admin/subscriptions/reconcile
-POST /admin/artifacts/:packageId/rewrap
+GET  /updates/loader
+
 POST /auth/login
 POST /auth/refresh
+POST /auth/logout
 GET  /me
+
 GET  /catalog
-GET  /games/:id
-GET  /updates/loader
-POST /launch-sessions
-POST /launch-sessions/:id/provider-grant
-POST /launch-sessions/:id/close
-GET  /installations
-POST /games/:id/installations
-POST /launch-sessions/:id/events
-POST /releases/:id/artifact
 GET  /catalog/taxonomy
+GET  /games/:id
+GET  /games/:id/translation
 GET  /games/:id/sources
 POST /games/:id/sources
+POST /games/:id/installations
+GET  /installations
+
+POST /launch-sessions
+POST /launch-sessions/:id/provider-grant
+POST /launch-sessions/:id/events
+POST /launch-sessions/:id/close
+
+POST /games/:id/releases
+POST /releases/:id/artifact
+POST /releases/:id/actions
+GET  /approval-requests
+POST /approval-requests/:id/decide
+GET  /release-archives
+POST /release-archives/:id/purge
+
+GET  /admin/catalog
+POST /admin/categories
+POST /admin/games
+PATCH /admin/games/:id/status
+PATCH /admin/games/:id/identity
+GET  /admin/users
+POST /admin/users
+PATCH /admin/users/:id/roles/:role
+PATCH /admin/users/:id/title-scopes/:gameId
+POST /admin/subscriptions/reconcile
+POST /admin/artifacts/:packageId/rewrap
+
 POST /bug-reports
 GET  /notifications
+GET  /admin/bug-reports
+GET  /admin/notifications
 GET  /chat/spaces
 GET  /chat/threads
 POST /chat/threads
 GET  /chat/threads/:id/messages
 POST /chat/threads/:id/messages
-GET  /admin/users
-PATCH /admin/users/:id/roles/:role
-PATCH /admin/users/:id/title-scopes/:gameId
-GET  /release-archives
-POST /release-archives/:id/purge
-POST /releases/:id/artifact
 ```
 
-The shared domain layer contains a deterministic release resolver and the demo API exposes `GET /games/:id/translation?version=...`. It selects the newest active published release for the exact detected game version, ignores draft/archived/withdrawn releases and releases above the user's tier, and never substitutes a nearby version. `POST /auth/login` uses scrypt password verification, issues signed short-lived access/refresh tokens, and binds the session to a device fingerprint. `POST /launch-sessions` performs the online entitlement/device/version check on every translated launch and creates a short-lived launch session. No-database tests use in-memory fixtures; PostgreSQL migrations `001_release_workflow.sql` through `010_notification_outbox.sql` define persistent users, roles, releases, approvals, devices, subscriptions, refresh tokens, installations, launch journal, billing events, launch sessions, sources, bug reports, notifications/outbox, chat records, catalog metadata, archives, artifact claim state, engine adapters, and staff title scopes.
+## Verification checkpoint
 
-The API uses demo data only when no database is configured. It has a PostgreSQL pool factory, checksum-protected transactional migration runner, normalized release/auth/support/catalog repositories and audit repository. With `DATABASE_URL`, migrations run before the server starts, users/roles/scopes/devices/refresh hashes/installations/launch journal, releases/approvals, billing events, sources/bug reports/notifications/outbox, catalog metadata and chat threads/messages are loaded from PostgreSQL, and their mutations use parameterized repository writes; provider grants are atomically claimed in PostgreSQL. Staff title scopes support translator/publisher/reviewer roles, and admin endpoints manage role/scope changes with audit events. The release workflow supports title-scoped uploads, artifact validation, review, publication, withdrawal, archive browsing and super-admin purge. Publisher publication/destructive operations become `ApprovalRequest` records; there is no physical release delete endpoint. Artifact storage supports persistent local and S3-compatible AWS/R2/MinIO backends with AES256 or aws:kms server-side encryption; when an AWS KMS key ID is configured, DEK envelopes use KMS Encrypt/Decrypt with package-id encryption context. Billing webhooks are HMAC-validated when configured and idempotent by provider event ID.
+Latest local verification:
 
-The package builder has RSA-SHA256 manifest signing/verification, SHA-256 file hashing, AES-256-GCM payload encryption/decryption and DEK envelope wrapping helpers. Publishers/admins can upload a scoped manifest/ciphertext/data-key release artifact; API validation checks game/version/tier, manifest paths/signature when configured, ciphertext size/hash and GCM authentication, then stores ciphertext plus wrapped DEK. The Ren'Py bootstrap speaks the versioned authenticated newline JSON protocol over a Windows Named Pipe. The Tauri shell makes the one-time provider-grant request, receives per-launch ephemeral ciphertext/key outside React, validates/decrypts in memory, starts the provider, injects a temporary bootstrap into `game/`, launches the verified executable, records native lifecycle events, and removes the bootstrap after exit.
+- `pnpm test`: 29 test files, 104 tests passed.
+- `pnpm typecheck`: passed.
+- `pnpm build`: API, admin panel, website, desktop, package-builder, and Ren'Py inspector passed.
+- `cargo fmt --manifest-path apps/desktop-loader/src-tauri/Cargo.toml -- --check`: passed.
+- `cargo test --manifest-path apps/desktop-loader/src-tauri/Cargo.toml`: passed.
+- `cargo check --manifest-path apps/desktop-loader/src-tauri/Cargo.toml`: passed.
+- `git diff --check`: passed at the last clean checkpoint.
 
-## Verification
+The repository has a Windows CI workflow at `.github/workflows/quality.yml`.
 
-Last test run:
+## Remaining production gates
 
-```text
-Test Files  25 passed (25)
-Tests       83 passed (83)
-```
+These are not proven by local mock/in-memory tests:
 
-Successful builds: desktop Vite, Tauri release, website, admin panel, API TypeScript, Ren'Py inspector and package-builder.
+1. Real PostgreSQL migration/bootstrap/readiness smoke test.
+2. Real S3/R2/MinIO artifact upload, restart, KMS decrypt, rewrap, and restore test.
+3. Backup/restore drill using PostgreSQL and object-versioned artifact storage.
+4. Authenticode signing and clean-Windows-VM install/update test.
+5. Real Windows Ren'Py process test with a representative packaged game.
+6. Crash/heartbeat/provider shutdown failure-injection tests on Windows.
+7. Deployment monitoring and alerting for outbox, billing reconciliation, housekeeping, database, and storage.
+8. Visual, accessibility, and final localization QA.
 
-Tauri artifacts:
+The current environment does not provide Docker, `psql`, or a live PostgreSQL/S3 service. Do not claim those gates are complete without staging evidence.
 
-- `apps/desktop-loader/src-tauri/target/release/lumatl-loader.exe`
-- `apps/desktop-loader/src-tauri/target/release/bundle/msi/LumaTL Loader_0.1.0_x64_en-US.msi`
-- `apps/desktop-loader/src-tauri/target/release/bundle/nsis/LumaTL Loader_0.1.0_x64-setup.exe`
+Detailed operational procedures are in `docs/operations/production-runbook.md`.
 
-## Commands
+## Working rules
 
-```powershell
-pnpm install
-pnpm test
-pnpm --filter @lumatl/desktop-loader dev
-pnpm --filter @lumatl/web-site dev
-pnpm --filter @lumatl/admin-panel dev
-pnpm --filter @lumatl/api-server dev
-pnpm --filter @lumatl/desktop-loader tauri:build
-```
+- Preserve user changes and do not use destructive git reset/checkout commands.
+- Use `apply_patch` for file edits.
+- Never commit private keys, tokens, or credentials.
+- Keep translation payload plaintext out of game folders.
+- Do not reintroduce DLL injection, memory patching, or original-game distribution.
+- Use shared types/policies for cross-app contracts.
+- Add a migration for persistent schema changes.
+- Add tests for each security or lifecycle invariant.
+- Re-run the full verification suite after material changes.
 
-## Rules for future work
+## Next working sequence
 
-- Do not return to unpacking translations into the game folder as the primary strategy.
-- Do not distribute original game files through LumaTL.
-- Do not treat the demo API as production-ready.
-- Do not commit private keys or tokens.
-- Validate signature, game id, engine, required game version, tier and safe paths before granting access.
-- Do not delete user changes without explicit instruction.
+1. Verify this handoff against current git state and run full quality gates.
+2. Add/fix live-staging harnesses where possible without inventing fake production evidence.
+3. Continue hardening admin/publisher release data management and artifact upload limits/progress.
+4. Complete Windows-specific E2E process QA and deployment packaging.
+5. Update this file whenever the authoritative implementation or verification count changes.
 
-## Next priorities
+## Continuation prompt
 
-1. Replace the remaining no-database fallback path in deployed environments with provisioned PostgreSQL and add token revocation/device limits.
-2. Add KMS key rotation migration/reporting for existing S3 envelopes.
-3. Add signed launcher/adapter update installation.
-4. Add more platform discovery providers beyond bounded default roots.
-5. Add billing provider reconciliation jobs and entitlement audit reporting.
-6. Expand admin upload UI with progress, manifest signature tooling and validation details.
-7. Add provider lease/heartbeat, zeroization/cleanup and full game-process launch tests.
-8. Run visual QA at desktop 1366x768/1920x1080 and mobile widths.
-
-Ren'Py discovery foundation is implemented in `packages/renpy-adapter`: bounded one-level candidate discovery, version marker detection, stable folder fingerprinting, explicit manual-path verification and title identity rules. A checked-in fixture covers version/executable/required-file acceptance and mismatch. The Tauri shell exposes discovery, confirmation and native translated launch; full real-game process QA remains.
-
-## Prompt for the next chat
-
-```text
-Продолжай разработку LumaTL в каталоге
-E:\LumaTranslate.
-
-LumaTL — Windows-first закрытый подписочный loader переводов для Ren'Py. Он не скачивает оригинальные игры и не должен распаковывать перевод в папку игры. Доступы: Free, VIP, Premium. Первый экран desktop-loader — каталог. Стек: pnpm workspace, React/Vite/Tauri 2/Rust, Next.js website/admin, Fastify API, shared-types, shared-ui, Ren'Py adapter, package-builder и renpy-inspector.
-
-Проект находится в рабочей ветке `feature/version-release-foundation`. Сначала прочитай `CONTEXT_HANDOFF.md` и `README.md`, затем запусти `pnpm test`; текущая проверка ожидает 25 test files / 83 tests. PostgreSQL repositories, dynamic catalog, partner scopes, archive/purge, S3-compatible artifact repository с KMS envelope, billing webhook idempotency/expiry reconciliation, Windows Named Pipe provider, native-only ephemeral grants, installation registration, launch journal, outbox уведомлений, heartbeat lease enforcement и checked-in Ren'Py fixture уже реализованы в foundation. Следующие production-задачи — signed update installation, zeroization и полноценный real-game process QA. Не возвращайся к HTTP bridge и распаковке plaintext в game folder.
-
-Перед изменениями предложи короткий технический план, затем реализуй и проверь тестами. Не делай DLL memory injection и не возвращайся к распаковке перевода в папку игры.
-```
+Continue working in `E:\LumaTranslate\.worktrees\version-release-foundation` on branch `feature/version-release-foundation`. Read `CONTEXT_HANDOFF.md`, `README.md`, and `docs/operations/production-runbook.md`. Verify the current state before editing. Do not repeat already implemented PostgreSQL/S3/auth/Named Pipe/signed-update/zeroization work unless auditing or fixing a concrete defect. Keep working toward the full production end state, preserve exact-version automatic translation selection, and do not use DLL injection, memory patching, or original-game distribution.
