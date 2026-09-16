@@ -7,7 +7,7 @@ type Release = { id: string; game_id: string; translation_version: string; tier:
 type ApprovalRequest = { id: string; release_id: string; game_id: string; kind: string; requested_by: string; status: string };
 type BugReport = { id: string; game_id: string; game_version: string; title: string; status: string; created_at: string };
 type Notification = { user_id: string; kind: string; game_id: string; report_id: string };
-type CatalogGame = { id: string; title: string; slug: string; engine?: string };
+type CatalogGame = { id: string; title: string; slug: string; engine?: string; identity_rules?: { executable_names?: string[]; required_files?: string[] } };
 type ReleaseArchive = { id: string; release_id: string; archived_by: string; archived_at: string; reason?: string };
 type AdminUser = { roles: string[] };
 type PartnerScope = { game_id: string; role: "translator" | "publisher" | "reviewer" };
@@ -51,6 +51,7 @@ export default function Admin() {
   const [games, setGames] = useState<CatalogGame[]>([]);
   const [archives, setArchives] = useState<ReleaseArchive[]>([]);
   const [partners, setPartners] = useState<PartnerUser[]>([]);
+  const [identityDrafts, setIdentityDrafts] = useState<Record<string, { executables: string; files: string }>>({});
   const [partnerFormOpen, setPartnerFormOpen] = useState(false);
   const [partnerForm, setPartnerForm] = useState({ email: "", password: "", role: "publisher", tier: "vip" });
   const [packageFormOpen, setPackageFormOpen] = useState(false);
@@ -80,6 +81,13 @@ export default function Admin() {
       setBugReports(reportData.bug_reports);
       setNotifications(notificationData.notifications);
       setGames(catalogData.games);
+      setIdentityDrafts(Object.fromEntries(catalogData.games.map((game) => [
+        game.id,
+        {
+          executables: (game.identity_rules?.executable_names ?? []).join("\n"),
+          files: (game.identity_rules?.required_files ?? []).join("\n"),
+        },
+      ])));
       setArchives(archiveData.archives);
       setPartners(userData.users);
     } catch (reason) {
@@ -185,6 +193,25 @@ export default function Admin() {
     }
   };
 
+  const saveIdentityRules = async (game: CatalogGame) => {
+    if (!token) return;
+    const draft = identityDrafts[game.id] ?? { executables: "", files: "" };
+    try {
+      await request(`/admin/games/${game.id}/identity`, token, {
+        method: "PATCH",
+        body: JSON.stringify({
+          identity_rules: {
+            executable_names: draft.executables.split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+            required_files: draft.files.split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+          },
+        }),
+      });
+      await reload();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Identity rules could not be saved.");
+    }
+  };
+
   const pendingApprovals = useMemo(() => approvals.filter((approval) => approval.status === "pending"), [approvals]);
   const gameName = (gameId: string) => games.find((game) => game.id === gameId)?.title ?? gameId;
   if (!token) return <LoginView email={email} password={password} error={loginError} onEmail={setEmail} onPassword={setPassword} onSubmit={signIn} />;
@@ -219,6 +246,12 @@ export default function Admin() {
             <table><thead><tr><th>Package</th><th>Tier</th><th>Status</th><th>Published</th><th>Action</th></tr></thead><tbody>
               {releases.map((release) => <tr key={release.id}><td><div className="package-name"><div className="package-icon">{gameName(release.game_id).slice(0, 2).toUpperCase()}</div><span><b>{gameName(release.game_id)}</b><small>{release.translation_version}</small></span></div></td><td><span className={`admin-tier ${release.tier}`}>{release.tier}</span></td><td><span className={`status ${release.status}`}><i />{release.status.replaceAll("_", " ")}</span></td><td className="date">{release.published_at ? new Date(release.published_at).toLocaleDateString() : "—"}</td><td>{release.status === "pending_review" ? <button className="approve-button" onClick={() => void directApprove(release)}><Check size={13} />Approve</button> : <span className="date">Audited</span>}</td></tr>)}
             </tbody></table>
+          </section>
+          <section className="approval-section"><div className="table-heading"><div><h3>Title identity rules</h3><span>Required evidence prevents registering or launching the wrong Ren&apos;Py folder.</span></div><Settings size={18} /></div>
+            {games.length ? games.map((game) => {
+              const draft = identityDrafts[game.id] ?? { executables: "", files: "" };
+              return <div className="identity-row" key={game.id}><div><b>{game.title}</b><small>{game.engine ?? "engine"} · one executable and one marker are required before publication</small></div><label>Executable names<textarea value={draft.executables} onChange={(event) => setIdentityDrafts((current) => ({ ...current, [game.id]: { ...draft, executables: event.target.value } }))} placeholder={"Aurora.exe"} /></label><label>Required files<textarea value={draft.files} onChange={(event) => setIdentityDrafts((current) => ({ ...current, [game.id]: { ...draft, files: event.target.value } }))} placeholder={"game/identity.marker"} /></label><button className="filter-button" onClick={() => void saveIdentityRules(game)}>Save rules</button></div>;
+            }) : <p className="empty-state">No catalog titles loaded.</p>}
           </section>
           <section className="approval-section"><div className="table-heading"><div><h3>Pending approval requests</h3><span>Publisher actions require an independent admin decision</span></div><FileCheck2 size={18} /></div>
             {pendingApprovals.length ? pendingApprovals.map((approval) => <div className="approval-row" key={approval.id}><span><b>{approval.kind.replaceAll("_", " ")}</b><small>{gameName(approval.game_id)} · requested by {approval.requested_by}</small></span><div><button className="approve-button" onClick={() => void decide(approval, "approve")}><Check size={13} />Approve</button><button className="reject-button" onClick={() => void decide(approval, "reject")}><X size={13} />Reject</button></div></div>) : <p className="empty-state">No pending requests. Every destructive action remains recoverable in the archive.</p>}
