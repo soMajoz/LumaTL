@@ -81,7 +81,7 @@ function decodeMasterKey(value: string | undefined): Buffer {
 }
 
 export function createTranslationArtifactRepository(): TranslationArtifactRepository {
-  if (process.env.NODE_ENV !== "production") return new MemoryArtifactRepository();
+  if (process.env.NODE_ENV === "test") return new MemoryArtifactRepository();
   return new FileArtifactRepository(process.env.LUMATL_ARTIFACT_ROOT ?? join(process.cwd(), "data", "artifacts"), decodeMasterKey(process.env.LUMATL_ARTIFACT_MASTER_KEY));
 }
 
