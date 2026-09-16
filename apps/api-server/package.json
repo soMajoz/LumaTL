@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx src/server.ts",
+    "dev": "pnpm --filter @lumatl/shared-types build && tsx src/server.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/apps/api-server/src/server.js",
     "db:bootstrap": "tsx src/db/bootstrap-cli.ts"

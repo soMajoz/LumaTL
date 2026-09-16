@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "pnpm --filter @lumatl/shared-types build && vite",
     "build": "vite build",
     "tauri:build": "pnpm build && tauri build"
   },

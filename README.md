@@ -119,6 +119,8 @@ The API production image builds the shared-types package before starting, listen
 
 Copy `docs/operations/staging.env.example` to `.env.staging` and replace every placeholder before starting Compose.
 
+The API and desktop development commands also build shared-types automatically before starting, so a fresh checkout does not depend on generated files already existing.
+
 Publishers can prepare a version-specific encrypted package with the package builder:
 
 ```powershell
