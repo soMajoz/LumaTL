@@ -60,6 +60,7 @@ describe("catalog support and communication policy", () => {
     expect(routeBugReportNotifications(report, [
       { user_id: "translator-1", game_id: "game-aurora", roles: ["translator"] },
       { user_id: "publisher-1", game_id: "game-aurora", roles: ["publisher"] },
+      { user_id: "publisher-1", game_id: "game-aurora", roles: ["translator", "publisher"] },
       { user_id: "moderator-1", game_id: "game-other", roles: ["moderator"] },
       { user_id: "user-1", game_id: "game-aurora", roles: ["customer"] },
     ])).toEqual([

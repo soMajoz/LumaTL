@@ -375,11 +375,19 @@ export function routeBugReportNotifications(
   report: BugReport,
   assignments: readonly BugReportAssignment[],
 ): BugReportNotification[] {
-  return assignments
+  const notifications = new Map<string, BugReportNotification>();
+  for (const assignment of assignments
     .filter((assignment) => assignment.game_id === report.game_id)
     .filter((assignment) => assignment.user_id !== report.reporter_user_id)
-    .filter((assignment) => assignment.roles.some((role) => ["translator", "publisher", "reviewer"].includes(role)))
-    .map((assignment) => ({ user_id: assignment.user_id, kind: "bug_report" as const, game_id: report.game_id, report_id: report.id }));
+    .filter((assignment) => assignment.roles.some((role) => ["translator", "publisher", "reviewer"].includes(role)))) {
+    notifications.set(`${assignment.user_id}:${report.id}`, {
+      user_id: assignment.user_id,
+      kind: "bug_report",
+      game_id: report.game_id,
+      report_id: report.id,
+    });
+  }
+  return [...notifications.values()];
 }
 
 function hasRole(actor: ReleaseWorkflowActor, role: SystemRole): boolean {
