@@ -1,4 +1,4 @@
-import { canAccessPackage, type GameCategory, type GameSummary, type SubscriptionTier } from "@lumatl/shared-types";
+import { canAccessPackage, type GameCategory, type GameIdentityRules, type GameSummary, type SubscriptionTier } from "@lumatl/shared-types";
 import { demoCategories, demoGames } from "../domain.js";
 import { withTransaction, type TransactionClient } from "./transaction.js";
 
@@ -100,6 +100,13 @@ export async function insertGameWithCategories(client: CatalogRepositoryClient, 
 
 export async function updateGameStatus(client: CatalogRepositoryClient, game: GameSummary): Promise<void> {
   await client.query("UPDATE games SET status = $1, updated_at = NOW() WHERE id = $2", [game.status, game.id]);
+}
+
+export async function updateGameIdentityRules(client: CatalogRepositoryClient, gameId: string, identityRules: GameIdentityRules): Promise<void> {
+  await client.query(
+    "UPDATE games SET identity_rules = $1::jsonb, updated_at = NOW() WHERE id = $2",
+    [JSON.stringify(identityRules), gameId],
+  );
 }
 
 export function catalogForTierFromStore(tier: SubscriptionTier, store: CatalogStore): GameSummary[] {

@@ -83,6 +83,20 @@ describe("catalog, sources, reports, and chat API", () => {
     });
     expect(game.statusCode).toBe(201);
     expect(game.json().game.status).toBe("draft");
+    const rejectedWithoutIdentity = await app.inject({
+      method: "PATCH",
+      url: `/admin/games/${game.json().game.id}/status`,
+      headers: { authorization: `Bearer ${admin.access_token}` },
+      payload: { status: "published" },
+    });
+    expect(rejectedWithoutIdentity.statusCode).toBe(409);
+    const identity = await app.inject({
+      method: "PATCH",
+      url: `/admin/games/${game.json().game.id}/identity`,
+      headers: { authorization: `Bearer ${admin.access_token}` },
+      payload: { identity_rules: { executable_names: ["NewDynamic.exe"], required_files: ["game/identity.marker"] } },
+    });
+    expect(identity.statusCode).toBe(200);
     const published = await app.inject({
       method: "PATCH",
       url: `/admin/games/${game.json().game.id}/status`,

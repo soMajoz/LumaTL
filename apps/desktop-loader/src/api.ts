@@ -163,7 +163,7 @@ export async function logout(): Promise<void> {
   localStorage.removeItem("lumatl.device_id");
 }
 
-export async function createLaunchSession(input: { gameId: string; gameVersion: string; fingerprint?: string; installationId?: string }): Promise<{ session: LaunchSession; release: { id: string }; online_check: { required: boolean; verified: boolean } }> {
+export async function createLaunchSession(input: { gameId: string; gameVersion: string; fingerprint?: string; installationId?: string }): Promise<{ session: LaunchSession; release: { id: string }; identity_rules?: GameIdentityRules; online_check: { required: boolean; verified: boolean } }> {
   const token = localStorage.getItem("lumatl.access_token");
   const deviceId = localStorage.getItem("lumatl.device_id");
   if (!token || !deviceId) throw new Error("authentication_required");
@@ -220,10 +220,20 @@ export async function postLaunchEvent(sessionId: string, stage: "provider_starte
   });
 }
 
-export async function startProvider(launchSessionId: string, gamePath: string, executable: string, gameVersion: string, fingerprint?: string): Promise<{ process_id: number; bootstrap_path: string }> {
+export async function startProvider(launchSessionId: string, gamePath: string, executable: string, gameVersion: string, fingerprint?: string, identityRules?: GameIdentityRules): Promise<{ process_id: number; bootstrap_path: string }> {
   const accessToken = localStorage.getItem("lumatl.access_token");
   if (!accessToken) throw new Error("authentication_required");
-  return invoke("launch_translated_game", { apiBaseUrl: apiBase, accessToken, launchSessionId, gamePath, executable, gameVersion, fingerprint });
+  return invoke("launch_translated_game", {
+    apiBaseUrl: apiBase,
+    accessToken,
+    launchSessionId,
+    gamePath,
+    executable,
+    gameVersion,
+    fingerprint,
+    expectedExecutableNames: identityRules?.executable_names,
+    requiredRelativePaths: identityRules?.required_files,
+  });
 }
 
 export async function submitBugReport(input: { gameId: string; gameVersion: string; releaseId?: string; title: string; description: string; diagnosticConsent: boolean }): Promise<BugReport> {

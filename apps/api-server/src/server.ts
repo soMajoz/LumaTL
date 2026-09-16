@@ -32,6 +32,7 @@ import {
   routeBugReportNotifications,
   subscriptionTiers,
   visibleChatSpaces,
+  validateGameIdentityRules,
   type ApprovalRequestKind,
   type GameCategory,
   type GameSummary,
@@ -54,7 +55,7 @@ import { cleanupRateLimitWindows, consumePersistentRateLimit } from "./db/rate-l
 import { insertAuditEvent } from "./db/audit-repository.js";
 import { insertLaunchJournal, loadInstallations, upsertInstallation } from "./db/installation-repository.js";
 import { insertBugReportWithNotifications, insertChatMessage, insertChatThread, insertSource, loadSupportStore, processNotificationOutbox, updateSourceStatus } from "./db/support-repository.js";
-import { catalogForTierFromStore, createCatalogStore, insertCategory, insertGameWithCategories, loadCatalogStore, updateGameStatus } from "./db/catalog-repository.js";
+import { catalogForTierFromStore, createCatalogStore, insertCategory, insertGameWithCategories, loadCatalogStore, updateGameIdentityRules, updateGameStatus } from "./db/catalog-repository.js";
 import {
   insertApprovalRequest,
   insertRelease,
@@ -493,7 +494,10 @@ app.post("/games/:id/installations", async (request, reply) => {
   const auth = authenticatedRequest(request);
   if (!auth) return reply.code(401).send({ error: "authentication_required" });
   const gameId = (request.params as { id: string }).id;
-  if (!catalogStore.games.has(gameId)) return reply.code(404).send({ error: "game_not_found" });
+  const game = catalogStore.games.get(gameId);
+  if (!game) return reply.code(404).send({ error: "game_not_found" });
+  const identityErrors = validateGameIdentityRules(game.identity_rules);
+  if (identityErrors.length) return reply.code(409).send({ error: "game_identity_rules_required", details: identityErrors });
   const body = (request.body ?? {}) as Partial<{ device_id: string; path: string; executable_path: string; detected_version: string; fingerprint: string }>;
   if (body.device_id !== auth.device.id || !body.path?.trim() || !body.executable_path?.trim() || !body.detected_version?.trim() || !body.fingerprint?.trim()) {
     return reply.code(400).send({ error: "device_id, path, executable_path, detected_version and fingerprint are required" });
@@ -654,9 +658,29 @@ app.patch("/admin/games/:id/status", async (request, reply) => {
   if (!game) return reply.code(404).send({ error: "game_not_found" });
   const status = (request.body as { status?: string } | undefined)?.status;
   if (!status || !["draft", "published", "archived"].includes(status)) return reply.code(400).send({ error: "invalid_game_status" });
+  if (status === "published") {
+    const identityErrors = validateGameIdentityRules(game.identity_rules);
+    if (identityErrors.length) return reply.code(409).send({ error: "game_identity_rules_required", details: identityErrors });
+  }
   const updated = { ...game, status: status as GameSummary["status"] };
   if (persistencePool) await updateGameStatus(persistencePool, updated);
   catalogStore.games.set(updated.id, updated);
+  return { game: updated };
+});
+app.patch("/admin/games/:id/identity", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  if (!auth.user.roles.some((role) => role === "admin" || role === "super_admin")) return reply.code(403).send({ error: "admin_role_required" });
+  const id = (request.params as { id: string }).id;
+  const game = catalogStore.games.get(id);
+  if (!game) return reply.code(404).send({ error: "game_not_found" });
+  const identityRules = (request.body as { identity_rules?: import("@lumatl/shared-types").GameIdentityRules } | undefined)?.identity_rules;
+  const errors = validateGameIdentityRules(identityRules);
+  if (errors.length) return reply.code(400).send({ error: "invalid_game_identity_rules", details: errors });
+  const updated = { ...game, identity_rules: identityRules };
+  if (persistencePool) await updateGameIdentityRules(persistencePool, id, identityRules!);
+  catalogStore.games.set(id, updated);
+  await recordAudit(auth.user.id, "game_identity_rules_updated", "game", id, { identity_rules: identityRules });
   return { game: updated };
 });
 app.get("/games/:id/translation", async (request, reply) => {
@@ -1042,6 +1066,8 @@ app.post("/launch-sessions", async (request, reply) => {
   if (!launchGame) return reply.code(404).send({ error: "game not found" });
   const adapter = findEngineAdapter(launchGame.engine, launchGame.adapter_id);
   if (!adapter) return reply.code(409).send({ error: "engine_adapter_unavailable" });
+  const identityErrors = validateGameIdentityRules(launchGame.identity_rules);
+  if (identityErrors.length) return reply.code(409).send({ error: "game_identity_rules_required", details: identityErrors });
   if (body.adapter_id && body.adapter_id !== adapter.adapter_id) return reply.code(409).send({ error: "adapter_mismatch" });
   if (body.adapter_version && body.adapter_version !== adapter.adapter_version) return reply.code(409).send({ error: "adapter_update_required", required_adapter_version: adapter.adapter_version });
   const launcherVersion = body.launcher_version?.trim() || currentLauncherVersion;
@@ -1086,6 +1112,7 @@ app.post("/launch-sessions", async (request, reply) => {
   return reply.code(201).send({
     session: grant.session,
     release: selection.release,
+    identity_rules: launchGame.identity_rules,
     online_check: { required: true, verified: true },
   });
 });

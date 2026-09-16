@@ -171,6 +171,73 @@ fn executables(path: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn verify_game_folder_internal(
+    path: &Path,
+    expected_version: Option<&str>,
+    expected_fingerprint: Option<&str>,
+    expected_executable_names: &[String],
+    required_relative_paths: &[String],
+) -> VerificationResult {
+    let mut reasons = Vec::new();
+    if !path.is_dir() {
+        reasons.push("game folder does not exist".to_string());
+    }
+    if !path.join("game").is_dir() {
+        reasons.push("missing game directory".to_string());
+    }
+    if path.is_dir() && !has_renpy_signal(path) {
+        reasons.push("no Ren'Py archive, script or executable detected".to_string());
+    }
+    let version = detected_version(path);
+    if let Some(expected) = expected_version {
+        if version.as_deref() != Some(expected.trim().trim_start_matches('v')) {
+            reasons.push("game version does not match the selected title version".to_string());
+        }
+    }
+    if !expected_executable_names.is_empty() {
+        let actual_names: Vec<String> = executables(path)
+            .iter()
+            .filter_map(|value| Path::new(value).file_name())
+            .map(|value| value.to_string_lossy().to_ascii_lowercase())
+            .collect();
+        if !expected_executable_names.iter().any(|expected| {
+            actual_names
+                .iter()
+                .any(|actual| actual == &expected.to_ascii_lowercase())
+        }) {
+            reasons.push("no expected game executable was found".to_string());
+        }
+    }
+    for relative in required_relative_paths {
+        let relative_path = Path::new(relative);
+        if relative_path.is_absolute()
+            || relative_path
+                .components()
+                .any(|component| matches!(component, std::path::Component::ParentDir))
+        {
+            reasons.push(format!("invalid identity rule path: {relative}"));
+            continue;
+        }
+        if !path.join(relative_path).exists() {
+            reasons.push(format!("missing required game file: {relative}"));
+        }
+    }
+    let actual_fingerprint = path.is_dir().then(|| fingerprint(path)).flatten();
+    if let Some(expected) = expected_fingerprint {
+        if actual_fingerprint.as_deref() != Some(expected) {
+            reasons.push("game fingerprint changed since verification".to_string());
+        }
+    }
+    VerificationResult {
+        accepted: reasons.is_empty(),
+        path: path.to_string_lossy().to_string(),
+        reasons,
+        detected_version: version,
+        fingerprint: actual_fingerprint,
+        executables: executables(path),
+    }
+}
+
 fn candidate(path: &Path, source: &str, label: &str) -> Option<DiscoveryCandidate> {
     if !path.is_dir() || !has_renpy_signal(path) {
         return None;
@@ -262,63 +329,13 @@ fn verify_game_folder(
     required_relative_paths: Option<Vec<String>>,
 ) -> VerificationResult {
     let root = PathBuf::from(&path);
-    let mut reasons = Vec::new();
-    if !root.is_dir() {
-        reasons.push("game folder does not exist".to_string());
-    }
-    if !root.join("game").is_dir() {
-        reasons.push("missing game directory".to_string());
-    }
-    if root.is_dir() && !has_renpy_signal(&root) {
-        reasons.push("no Ren'Py archive, script or executable detected".to_string());
-    }
-    let version = detected_version(&root);
-    if let Some(expected) = expected_version {
-        if version.as_deref() != Some(expected.trim().trim_start_matches('v')) {
-            reasons.push("game version does not match the selected title version".to_string());
-        }
-    }
-    if let Some(expected_names) = expected_executable_names
-        .as_ref()
-        .filter(|names| !names.is_empty())
-    {
-        let actual_names: Vec<String> = executables(&root)
-            .iter()
-            .filter_map(|value| Path::new(value).file_name())
-            .map(|value| value.to_string_lossy().to_ascii_lowercase())
-            .collect();
-        if !expected_names.iter().any(|expected| {
-            actual_names
-                .iter()
-                .any(|actual| actual == &expected.to_ascii_lowercase())
-        }) {
-            reasons.push("no expected game executable was found".to_string());
-        }
-    }
-    if let Some(required_paths) = required_relative_paths.as_ref() {
-        for relative in required_paths {
-            let relative_path = Path::new(relative);
-            if relative_path.is_absolute()
-                || relative_path
-                    .components()
-                    .any(|component| matches!(component, std::path::Component::ParentDir))
-            {
-                reasons.push(format!("invalid identity rule path: {relative}"));
-                continue;
-            }
-            if !root.join(relative_path).exists() {
-                reasons.push(format!("missing required game file: {relative}"));
-            }
-        }
-    }
-    VerificationResult {
-        accepted: reasons.is_empty(),
-        path,
-        reasons,
-        detected_version: version,
-        fingerprint: root.is_dir().then(|| fingerprint(&root)).flatten(),
-        executables: executables(&root),
-    }
+    verify_game_folder_internal(
+        &root,
+        expected_version.as_deref(),
+        None,
+        expected_executable_names.as_deref().unwrap_or_default(),
+        required_relative_paths.as_deref().unwrap_or_default(),
+    )
 }
 
 #[tauri::command]
@@ -367,6 +384,8 @@ fn launch_game_internal(
     session_token: String,
     expected_version: String,
     expected_fingerprint: Option<String>,
+    expected_executable_names: Vec<String>,
+    required_relative_paths: Vec<String>,
     api_base_url: String,
     access_token: String,
     launch_session_id: String,
@@ -376,16 +395,15 @@ fn launch_game_internal(
     }
     let (root, executable) =
         canonicalize_launch_target(Path::new(&game_path), Path::new(&executable))?;
-    if !has_renpy_signal(&root) {
-        return Err("the selected folder is not a verified Ren'Py installation".to_string());
-    }
-    if detected_version(&root).as_deref() != Some(expected_version.trim().trim_start_matches('v')) {
-        return Err("game version changed since verification".to_string());
-    }
-    if let Some(expected) = expected_fingerprint.as_deref() {
-        if fingerprint(&root).as_deref() != Some(expected) {
-            return Err("game fingerprint changed since verification".to_string());
-        }
+    let verification = verify_game_folder_internal(
+        &root,
+        Some(&expected_version),
+        expected_fingerprint.as_deref(),
+        &expected_executable_names,
+        &required_relative_paths,
+    );
+    if !verification.accepted {
+        return Err(verification.reasons.join("; "));
     }
 
     let bootstrap = root.join("game").join("zz_lumatl_bootstrap.rpy");
@@ -481,6 +499,8 @@ fn launch_translated_game(
     executable: String,
     game_version: String,
     fingerprint: Option<String>,
+    expected_executable_names: Option<Vec<String>>,
+    required_relative_paths: Option<Vec<String>>,
 ) -> Result<GameLaunchHandle, String> {
     let grant = provider::fetch_provider_grant(&api_base_url, &access_token, &launch_session_id)?;
     let provider = match provider::start(
@@ -509,6 +529,8 @@ fn launch_translated_game(
         grant.provider_session_token,
         game_version,
         fingerprint,
+        expected_executable_names.unwrap_or_default(),
+        required_relative_paths.unwrap_or_default(),
         api_base_url.clone(),
         access_token.clone(),
         launch_session_id.clone(),

@@ -69,6 +69,7 @@ POST /chat/threads/:id/messages
 GET  /admin/users
 PATCH /admin/users/:id/roles/:role
 PATCH /admin/users/:id/title-scopes/:gameId
+PATCH /admin/games/:id/identity
 GET  /release-archives
 POST /release-archives/:id/purge
 POST /releases/:id/artifact

@@ -2,7 +2,7 @@ import type { EngineId, GameCategory, GameSummary, ReleaseSelection, Subscriptio
 import { canAccessPackage, selectLatestPublishedRelease } from "@lumatl/shared-types";
 
 export const demoGames: GameSummary[] = [
-  { id: "game-aurora", title: "Aurora Letters", slug: "aurora-letters", engine: "renpy", genres: ["Drama", "Mystery"], cover_url: "", subscription_tier: "free", status: "published", translation_version: "1.2.0" },
+  { id: "game-aurora", title: "Aurora Letters", slug: "aurora-letters", engine: "renpy", adapter_id: "renpy-memory-provider", identity_rules: { executable_names: ["Aurora.exe"], required_files: ["game/identity.marker"] }, genres: ["Drama", "Mystery"], cover_url: "", subscription_tier: "free", status: "published", translation_version: "1.2.0" },
   { id: "game-afterlight", title: "Afterlight Protocol", slug: "afterlight-protocol", engine: "renpy", genres: ["Sci-fi", "Romance"], cover_url: "", subscription_tier: "vip", status: "published", translation_version: "0.9.4" },
   { id: "game-velvet", title: "Velvet Season", slug: "velvet-season", engine: "renpy", genres: ["Drama", "Slice of life"], cover_url: "", subscription_tier: "premium", status: "published", translation_version: "2.0.1" },
 ];

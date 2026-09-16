@@ -480,6 +480,32 @@ export type GameIdentityRules = {
   required_files?: string[];
 };
 
+export function validateGameIdentityRules(rules: GameIdentityRules | undefined): string[] {
+  const errors: string[] = [];
+  const executableNames = rules?.executable_names ?? [];
+  const requiredFiles = rules?.required_files ?? [];
+  if (executableNames.length === 0) errors.push("at least one expected executable is required");
+  if (requiredFiles.length === 0) errors.push("at least one required identity file is required");
+  for (const name of executableNames) {
+    if (!name.trim() || /[\\/:\0]/.test(name) || !/\.exe$/i.test(name)) {
+      errors.push(`invalid executable identity name: ${name}`);
+    }
+  }
+  for (const value of requiredFiles) {
+    const normalized = value.replaceAll("\\", "/");
+    if (
+      !normalized.trim()
+      || normalized.startsWith("/")
+      || /^[A-Za-z]:/.test(normalized)
+      || normalized.split("/").some((part) => !part || part === "." || part === "..")
+      || normalized.includes("\0")
+    ) {
+      errors.push(`invalid required identity path: ${value}`);
+    }
+  }
+  return errors;
+}
+
 export type TranslationFile = {
   path: string;
   sha256: string;

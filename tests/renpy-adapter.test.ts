@@ -8,6 +8,7 @@ import {
   planRenpyMemoryProviderLaunch,
   verifyRenpyInstallation,
 } from "@lumatl/renpy-adapter";
+import { validateGameIdentityRules } from "@lumatl/shared-types";
 
 describe("Ren'Py adapter", () => {
   it("verifies the checked-in fixture with title identity rules", () => {
@@ -31,6 +32,20 @@ describe("Ren'Py adapter", () => {
     });
     expect(verified.accepted).toBe(false);
     expect(verified.reasons).toEqual(expect.arrayContaining(["no expected game executable was found", "missing required game file: game/missing.marker"]));
+  });
+
+  it("requires title identity rules to contain executable and marker evidence", () => {
+    expect(validateGameIdentityRules({})).toEqual(expect.arrayContaining([
+      "at least one expected executable is required",
+      "at least one required identity file is required",
+    ]));
+    expect(validateGameIdentityRules({
+      executable_names: ["aurora-launcher.sh"],
+      required_files: ["../outside"],
+    })).toEqual(expect.arrayContaining([
+      "invalid executable identity name: aurora-launcher.sh",
+      "invalid required identity path: ../outside",
+    ]));
   });
 
   it("detects a game folder", () => {
