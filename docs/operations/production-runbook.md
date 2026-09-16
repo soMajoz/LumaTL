@@ -80,6 +80,26 @@ Scopes are intentionally role-specific. A translator scope does not grant publis
 
 The launcher chooses the newest published release for the verified exact game version. It never selects a nearby version and never exposes a translation picker.
 
+For example, to build the translation targeting original game version `3`:
+
+```powershell
+pnpm --filter @lumatl/package-builder build
+pnpm --filter @lumatl/package-builder package -- `
+  --translations .\translations\title.json `
+  --private-key .\secrets\release-private.pem `
+  --output .\out\title-v3 `
+  --package-id title-v3-1 `
+  --game-id game-title `
+  --game-version 3 `
+  --translation-version 1.0.0 `
+  --tier vip `
+  --language ru
+```
+
+To support another original version, run the same command with a new `--game-version` and unique package id. The launcher will select the latest published release for the detected exact version automatically.
+
+Artifact uploads are limited by `LUMATL_ARTIFACT_MAX_BYTES` and `LUMATL_API_BODY_LIMIT_BYTES`. Keep these limits below the API worker memory budget and size them for the largest supported translation package plus JSON/base64 overhead. The API accepts only canonical unpadded base64url for ciphertext and the 32-byte data key.
+
 ## Backup and restore
 
 PostgreSQL:
@@ -160,4 +180,3 @@ Run in a staging environment with real PostgreSQL and S3-compatible storage:
 - restore the database and artifact object version, then repeat login and launch checks.
 
 The repository test suite does not replace this live staging checklist. The current development environment may not contain Docker, `psql`, or a running PostgreSQL/S3 service.
-

@@ -65,15 +65,16 @@ export default function Admin() {
     setLoading(true);
     setError("");
     try {
-      const [me, releaseData, approvalData, reportData, notificationData, catalogData, archiveData, userData] = await Promise.all([
-        request<AdminUser>("/me", accessToken),
+      const me = await request<AdminUser>("/me", accessToken);
+      const elevated = me.roles.includes("admin") || me.roles.includes("super_admin");
+      const [releaseData, approvalData, reportData, notificationData, catalogData, archiveData, userData] = await Promise.all([
         request<{ releases: Release[] }>("/releases", accessToken),
         request<{ approval_requests: ApprovalRequest[] }>("/approval-requests", accessToken),
         request<{ bug_reports: BugReport[] }>("/admin/bug-reports", accessToken),
         request<{ notifications: Notification[] }>("/admin/notifications", accessToken),
-        request<{ games: CatalogGame[] }>("/admin/catalog", accessToken),
-        request<{ archives: ReleaseArchive[] }>("/release-archives", accessToken),
-        request<{ users: PartnerUser[] }>("/admin/users", accessToken),
+        request<{ games: CatalogGame[] }>(elevated ? "/admin/catalog" : "/staff/catalog", accessToken),
+        elevated ? request<{ archives: ReleaseArchive[] }>("/release-archives", accessToken) : Promise.resolve({ archives: [] as ReleaseArchive[] }),
+        elevated ? request<{ users: PartnerUser[] }>("/admin/users", accessToken) : Promise.resolve({ users: [] as PartnerUser[] }),
       ]);
       setUser(me);
       setReleases(releaseData.releases);
@@ -114,18 +115,18 @@ export default function Admin() {
       localStorage.setItem("lumatl.admin_refresh_token", data.refresh_token);
       setToken(data.access_token);
     } catch {
-      setLoginError("Sign in with an admin or super-admin account.");
+      setLoginError("Sign in with an admin, publisher, translator or reviewer account.");
     }
   };
 
   const reload = async () => { if (token) await load(token); };
   const decide = async (approval: ApprovalRequest, decision: "approve" | "reject") => {
-    if (!token) return;
+    if (!token || (!user.roles.includes("admin") && !user.roles.includes("super_admin"))) return;
     await request(`/approval-requests/${approval.id}/decide`, token, { method: "POST", body: JSON.stringify({ decision }) });
     await reload();
   };
   const directApprove = async (release: Release) => {
-    if (!token) return;
+    if (!token || (!user.roles.includes("admin") && !user.roles.includes("super_admin"))) return;
     await request(`/releases/${release.id}/actions`, token, { method: "POST", body: JSON.stringify({ action: "approve" }) });
     await reload();
   };
@@ -194,7 +195,7 @@ export default function Admin() {
   };
 
   const saveIdentityRules = async (game: CatalogGame) => {
-    if (!token) return;
+    if (!token || !elevated) return;
     const draft = identityDrafts[game.id] ?? { executables: "", files: "" };
     try {
       await request(`/admin/games/${game.id}/identity`, token, {
@@ -214,6 +215,7 @@ export default function Admin() {
 
   const pendingApprovals = useMemo(() => approvals.filter((approval) => approval.status === "pending"), [approvals]);
   const gameName = (gameId: string) => games.find((game) => game.id === gameId)?.title ?? gameId;
+  const elevated = user.roles.includes("admin") || user.roles.includes("super_admin");
   if (!token) return <LoginView email={email} password={password} error={loginError} onEmail={setEmail} onPassword={setPassword} onSubmit={signIn} />;
 
   return (
@@ -228,12 +230,12 @@ export default function Admin() {
         <p className="admin-label second">System</p>
         <AdminNav icon={<Archive size={16} />} text="Release archive" />
         <AdminNav icon={<Settings size={16} />} text="Settings" />
-        <div className="admin-user"><CircleUserRound size={20} /><span><b>Authenticated admin</b><small>{user.roles.join(", ") || "approval authority"}</small></span><ChevronRight size={14} /></div>
+        <div className="admin-user"><CircleUserRound size={20} /><span><b>Authenticated staff</b><small>{user.roles.join(", ") || "title workspace"}</small></span><ChevronRight size={14} /></div>
       </aside>
       <main>
         <header><div><span className="crumb">LumaTL / Control room</span><h1>Release control room.</h1></div><div className="admin-header-right"><button className="search-button"><Search size={16} />Search</button><div className="admin-avatar">AA</div></div></header>
         <div className="admin-content">
-          <div className="dashboard-heading"><div><p className="eyebrow">Approval overview</p><h2>Translation packages</h2></div><button className="create-button" onClick={() => setPackageFormOpen((open) => !open)}><Plus size={16} />New package</button></div>
+          <div className="dashboard-heading"><div><p className="eyebrow">Approval overview</p><h2>Translation packages</h2></div>{(elevated || user.roles.includes("publisher")) && <button className="create-button" onClick={() => setPackageFormOpen((open) => !open)}><Plus size={16} />New package</button>}</div>
           {packageFormOpen && <form className="package-form" onSubmit={uploadPackage}><div className="table-heading"><div><h3>Upload encrypted release</h3><span>Only manifest, ciphertext and the per-release DEK are accepted.</span></div><button type="button" className="text-button" onClick={() => setPackageFormOpen(false)}>Close</button></div><div className="package-form-grid"><label>Game<select required value={packageForm.game_id} onChange={(event) => setPackageForm({ ...packageForm, game_id: event.target.value })}><option value="">Select title</option>{games.map((game) => <option key={game.id} value={game.id}>{game.title}</option>)}</select></label><label>Game version<input required value={packageForm.game_version} onChange={(event) => setPackageForm({ ...packageForm, game_version: event.target.value })} placeholder="3" /></label><label>Translation version<input required value={packageForm.translation_version} onChange={(event) => setPackageForm({ ...packageForm, translation_version: event.target.value })} placeholder="1.0.0" /></label><label>Package ID<input required value={packageForm.package_id} onChange={(event) => setPackageForm({ ...packageForm, package_id: event.target.value })} placeholder="aurora-v3-1" /></label><label>Tier<select value={packageForm.tier} onChange={(event) => setPackageForm({ ...packageForm, tier: event.target.value })}><option value="free">Free</option><option value="vip">VIP</option><option value="premium">Premium</option></select></label></div><label>Manifest JSON<textarea required value={packageForm.manifest} onChange={(event) => setPackageForm({ ...packageForm, manifest: event.target.value })} placeholder='{"package_id":"...","game_id":"..."}' /></label><label>Ciphertext base64url<textarea required value={packageForm.ciphertext_base64} onChange={(event) => setPackageForm({ ...packageForm, ciphertext_base64: event.target.value })} /></label><label>Data key base64url<textarea required value={packageForm.data_key_base64} onChange={(event) => setPackageForm({ ...packageForm, data_key_base64: event.target.value })} /></label><div className="package-form-actions"><button className="create-button" type="submit">Validate and upload</button></div></form>}
           <div className="stats">
             <Stat label="Visible releases" value={String(releases.length)} change={loading ? "Refreshing" : "Live from API"} />
@@ -244,17 +246,17 @@ export default function Admin() {
           <section className="table-section">
             <div className="table-heading"><div><h3>Recent releases</h3><span>Immutable artifacts and auditable statuses</span></div><button className="filter-button">All statuses⌄</button></div>
             <table><thead><tr><th>Package</th><th>Tier</th><th>Status</th><th>Published</th><th>Action</th></tr></thead><tbody>
-              {releases.map((release) => <tr key={release.id}><td><div className="package-name"><div className="package-icon">{gameName(release.game_id).slice(0, 2).toUpperCase()}</div><span><b>{gameName(release.game_id)}</b><small>{release.translation_version}</small></span></div></td><td><span className={`admin-tier ${release.tier}`}>{release.tier}</span></td><td><span className={`status ${release.status}`}><i />{release.status.replaceAll("_", " ")}</span></td><td className="date">{release.published_at ? new Date(release.published_at).toLocaleDateString() : "—"}</td><td>{release.status === "pending_review" ? <button className="approve-button" onClick={() => void directApprove(release)}><Check size={13} />Approve</button> : <span className="date">Audited</span>}</td></tr>)}
+              {releases.map((release) => <tr key={release.id}><td><div className="package-name"><div className="package-icon">{gameName(release.game_id).slice(0, 2).toUpperCase()}</div><span><b>{gameName(release.game_id)}</b><small>{release.translation_version}</small></span></div></td><td><span className={`admin-tier ${release.tier}`}>{release.tier}</span></td><td><span className={`status ${release.status}`}><i />{release.status.replaceAll("_", " ")}</span></td><td className="date">{release.published_at ? new Date(release.published_at).toLocaleDateString() : "—"}</td><td>{release.status === "pending_review" && elevated ? <button className="approve-button" onClick={() => void directApprove(release)}><Check size={13} />Approve</button> : <span className="date">Audited</span>}</td></tr>)}
             </tbody></table>
           </section>
           <section className="approval-section"><div className="table-heading"><div><h3>Title identity rules</h3><span>Required evidence prevents registering or launching the wrong Ren&apos;Py folder.</span></div><Settings size={18} /></div>
             {games.length ? games.map((game) => {
               const draft = identityDrafts[game.id] ?? { executables: "", files: "" };
-              return <div className="identity-row" key={game.id}><div><b>{game.title}</b><small>{game.engine ?? "engine"} · one executable and one marker are required before publication</small></div><label>Executable names<textarea value={draft.executables} onChange={(event) => setIdentityDrafts((current) => ({ ...current, [game.id]: { ...draft, executables: event.target.value } }))} placeholder={"Aurora.exe"} /></label><label>Required files<textarea value={draft.files} onChange={(event) => setIdentityDrafts((current) => ({ ...current, [game.id]: { ...draft, files: event.target.value } }))} placeholder={"game/identity.marker"} /></label><button className="filter-button" onClick={() => void saveIdentityRules(game)}>Save rules</button></div>;
+              return <div className="identity-row" key={game.id}><div><b>{game.title}</b><small>{game.engine ?? "engine"} · one executable and one marker are required before publication</small></div><label>Executable names<textarea readOnly={!elevated} value={draft.executables} onChange={(event) => setIdentityDrafts((current) => ({ ...current, [game.id]: { ...draft, executables: event.target.value } }))} placeholder={"Aurora.exe"} /></label><label>Required files<textarea readOnly={!elevated} value={draft.files} onChange={(event) => setIdentityDrafts((current) => ({ ...current, [game.id]: { ...draft, files: event.target.value } }))} placeholder={"game/identity.marker"} /></label>{elevated && <button className="filter-button" onClick={() => void saveIdentityRules(game)}>Save rules</button>}</div>;
             }) : <p className="empty-state">No catalog titles loaded.</p>}
           </section>
           <section className="approval-section"><div className="table-heading"><div><h3>Pending approval requests</h3><span>Publisher actions require an independent admin decision</span></div><FileCheck2 size={18} /></div>
-            {pendingApprovals.length ? pendingApprovals.map((approval) => <div className="approval-row" key={approval.id}><span><b>{approval.kind.replaceAll("_", " ")}</b><small>{gameName(approval.game_id)} · requested by {approval.requested_by}</small></span><div><button className="approve-button" onClick={() => void decide(approval, "approve")}><Check size={13} />Approve</button><button className="reject-button" onClick={() => void decide(approval, "reject")}><X size={13} />Reject</button></div></div>) : <p className="empty-state">No pending requests. Every destructive action remains recoverable in the archive.</p>}
+            {pendingApprovals.length ? pendingApprovals.map((approval) => <div className="approval-row" key={approval.id}><span><b>{approval.kind.replaceAll("_", " ")}</b><small>{gameName(approval.game_id)} · requested by {approval.requested_by}</small></span><div>{elevated ? <><button className="approve-button" onClick={() => void decide(approval, "approve")}><Check size={13} />Approve</button><button className="reject-button" onClick={() => void decide(approval, "reject")}><X size={13} />Reject</button></> : <span className="date">Waiting for independent admin</span>}</div></div>) : <p className="empty-state">No pending requests. Every destructive action remains recoverable in the archive.</p>}
           </section>
           <section className="approval-section"><div className="table-heading"><div><h3>Title operations</h3><span>Bug reports and routed translator notifications</span></div><Users size={18} /></div>
             {bugReports.slice(0, 8).map((report) => <div className="approval-row" key={report.id}><span><b>{report.title}</b><small>{gameName(report.game_id)} · game version {report.game_version} · {report.status}</small></span><span className="date">{new Date(report.created_at).toLocaleDateString()}</span></div>)}

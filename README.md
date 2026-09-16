@@ -67,6 +67,7 @@ POST /chat/threads
 GET  /chat/threads/:id/messages
 POST /chat/threads/:id/messages
 GET  /admin/users
+GET  /staff/catalog
 PATCH /admin/users/:id/roles/:role
 PATCH /admin/users/:id/title-scopes/:gameId
 PATCH /admin/games/:id/identity
@@ -84,6 +85,8 @@ When `DATABASE_URL` is configured, the API creates a PostgreSQL pool and applies
 Production startup is fail-closed: the API requires a strong non-default auth secret, PostgreSQL, manifest and loader-update verification keys, a billing webhook secret, artifact encryption/storage configuration, and `LUMATL_ALLOWED_ORIGINS`. Native Tauri requests without a browser Origin remain allowed, while browser CORS is limited to the configured origins.
 
 `GET /health` is a liveness probe; `GET /ready` checks PostgreSQL readiness when persistence is configured. Sensitive endpoints have configurable limits for login, refresh, billing webhooks, reports, artifact uploads, launch-session creation, and chat writes. Persistent deployments store rate-limit windows in PostgreSQL; a housekeeping job expires stale launch sessions, removes only expired/revoked auth records past retention, and cleans old rate-limit windows. Release archives, translation artifacts, audit events, reports, and chat history are never removed by housekeeping.
+
+Artifact uploads are bounded by `LUMATL_ARTIFACT_MAX_BYTES` and `LUMATL_API_BODY_LIMIT_BYTES`. Ciphertext and data keys must use canonical unpadded base64url; malformed or oversized bodies are rejected before decryption/storage.
 
 Publisher workflow endpoints are available for assigned titles: `POST /games/:id/releases`, `POST /releases/:id/actions`, `GET /approval-requests`, and `POST /approval-requests/:id/decide`. Uploads start as `uploaded`; submission, admin approval, publication, withdrawal, archive, and restore are explicit state transitions. Publisher publish/withdraw/archive/restore actions create approval requests, and there is deliberately no release delete endpoint. Archived releases are immutable snapshots in a separate archive; only `super_admin` can purge those snapshots, while audit events remain.
 
@@ -105,3 +108,21 @@ pnpm --filter @lumatl/desktop-loader tauri:build
 The private signing key must remain outside the repository and be controlled by the release pipeline.
 
 Operational deployment, backup/restore, KMS rotation, signed launcher release, and staging smoke procedures are documented in [`docs/operations/production-runbook.md`](docs/operations/production-runbook.md). The Windows CI quality gate is defined in [`.github/workflows/quality.yml`](.github/workflows/quality.yml).
+
+Publishers can prepare a version-specific encrypted package with the package builder:
+
+```powershell
+pnpm --filter @lumatl/package-builder build
+pnpm --filter @lumatl/package-builder package -- `
+  --translations .\translations\aurora.json `
+  --private-key .\secrets\lumatl-release-private.pem `
+  --output .\out\aurora-v3 `
+  --package-id aurora-v3-2 `
+  --game-id game-aurora `
+  --game-version 3 `
+  --translation-version 2.0.0 `
+  --tier vip `
+  --language ru
+```
+
+The generated `manifest.json`, `ciphertext.base64url` and `data-key.base64url` are uploaded to the matching release; the data-key is sensitive and must be deleted from the working directory after a successful upload.

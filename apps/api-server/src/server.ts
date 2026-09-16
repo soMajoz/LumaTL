@@ -68,7 +68,7 @@ import {
   updateApprovalRequest,
   updateReleaseStatus,
 } from "./db/release-repository.js";
-import { createProviderArtifact, createTranslationArtifactRepository, seedDemoArtifacts, validateUploadedArtifact, type TranslationArtifactRepository } from "./translation-artifacts.js";
+import { createProviderArtifact, createTranslationArtifactRepository, decodeBase64UrlStrict, seedDemoArtifacts, validateUploadedArtifact, type TranslationArtifactRepository } from "./translation-artifacts.js";
 import { createS3ArtifactRepositoryFromEnv } from "./s3-artifact-repository.js";
 import { validateManifest } from "@lumatl/shared-types";
 import { verifyLoaderUpdateManifest, verifyManifestSignature } from "../../../tools/package-builder/src/index.js";
@@ -76,7 +76,9 @@ import { currentLauncherVersion, engineAdapters, findEngineAdapter, isVersionAtL
 import { readApiRuntimeConfig } from "./config.js";
 import { InMemoryRateLimiter, positiveEnvNumber } from "./rate-limit.js";
 
-const app = Fastify({ logger: true });
+const artifactMaxBytes = positiveEnvNumber(process.env, "LUMATL_ARTIFACT_MAX_BYTES", 128 * 1024 * 1024);
+const apiBodyLimit = positiveEnvNumber(process.env, "LUMATL_API_BODY_LIMIT_BYTES", Math.ceil(artifactMaxBytes * 2.5));
+const app = Fastify({ logger: true, bodyLimit: apiBodyLimit });
 const runtimeConfig = readApiRuntimeConfig();
 await app.register(cors, {
   origin: runtimeConfig.allowedOrigins.length > 0
@@ -544,6 +546,20 @@ app.get("/admin/catalog", async (request, reply) => {
     categories: [...catalogStore.categories.values()],
   };
 });
+app.get("/staff/catalog", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  const staffRoles: readonly SystemRole[] = ["translator", "publisher", "reviewer", "moderator", "admin", "super_admin"];
+  if (!auth.user.roles.some((role) => staffRoles.includes(role))) return reply.code(403).send({ error: "staff_role_required" });
+  const elevated = auth.user.roles.some((role) => role === "admin" || role === "super_admin");
+  const assigned = new Set(auth.user.assigned_game_ids);
+  return {
+    games: [...catalogStore.games.values()]
+      .filter((game) => elevated || assigned.has(game.id))
+      .map((game) => ({ ...game, adapter_available: Boolean(findEngineAdapter(game.engine, game.adapter_id)) })),
+    categories: [...catalogStore.categories.values()],
+  };
+});
 app.get("/admin/users", async (request, reply) => {
   const auth = authenticatedRequest(request);
   if (!auth) return reply.code(401).send({ error: "authentication_required" });
@@ -762,12 +778,12 @@ app.post("/releases/:id/artifact", async (request, reply) => {
       : undefined;
   if (publicKey && !verifyManifestSignature(manifest, publicKey)) return reply.code(400).send({ error: "manifest_signature_invalid" });
   if (!publicKey && process.env.NODE_ENV === "production") return reply.code(503).send({ error: "manifest_verification_key_unavailable" });
-  let ciphertext: Buffer;
-  let dataKey: Buffer;
-  try {
-    ciphertext = Buffer.from(body.ciphertext_base64, "base64url");
-    dataKey = Buffer.from(body.data_key_base64, "base64url");
-  } catch {
+  if (manifest.payload.size > artifactMaxBytes) {
+    return reply.code(413).send({ error: "artifact_too_large", max_bytes: artifactMaxBytes });
+  }
+  const ciphertext = decodeBase64UrlStrict(body.ciphertext_base64, artifactMaxBytes);
+  const dataKey = decodeBase64UrlStrict(body.data_key_base64, 32);
+  if (!ciphertext || !dataKey || dataKey.length !== 32) {
     return reply.code(400).send({ error: "artifact_encoding_invalid" });
   }
   const artifactErrors = validateUploadedArtifact({ release, manifest, ciphertext, dataKey });
