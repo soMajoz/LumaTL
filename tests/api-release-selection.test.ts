@@ -9,6 +9,15 @@ afterAll(async () => {
 });
 
 describe("demo API release selection", () => {
+  it("exposes separate liveness and readiness probes", async () => {
+    const health = await app.inject({ method: "GET", url: "/health" });
+    expect(health.statusCode).toBe(200);
+    expect(health.json()).toMatchObject({ ok: true, service: "lumatl-api" });
+
+    const ready = await app.inject({ method: "GET", url: "/ready" });
+    expect(ready.statusCode).toBe(200);
+    expect(ready.json()).toMatchObject({ ok: true, service: "lumatl-api" });
+  });
 
   it("resolves the latest published release for version 3", () => {
     const result = resolveGameRelease("game-aurora", "3", undefined, "vip");

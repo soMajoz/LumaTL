@@ -9,7 +9,9 @@ import {
   createAuthStore,
   createLaunchSession,
   createUserRecord,
+  cleanupExpiredRefreshTokens,
   expireSubscriptions as expireSubscriptionsInMemory,
+  expireLaunchSessions as expireLaunchSessionsInMemory,
   hashOpaqueToken,
   login,
   refreshAccessToken,
@@ -47,7 +49,8 @@ import {
 import { createPostgresPool } from "./db/client.js";
 import { apiMigrations } from "./db/migrations.js";
 import { applyMigrations } from "./db/runner.js";
-import { claimLaunchArtifact, expireSubscriptions as expireSubscriptionsInDatabase, insertLaunchSession, insertRefreshToken, insertUser, loadAuthStore, persistSubscriptionEvent, revokeAccessSession as revokeAccessSessionInDatabase, revokeRefreshToken as revokeRefreshTokenInDatabase, setTitleScope, setUserRole, updateLaunchSession, updateProviderTokenHash, upsertDevice } from "./db/auth-repository.js";
+import { claimLaunchArtifact, cleanupAuthState, expireLaunchSessions as expireLaunchSessionsInDatabase, expireSubscriptions as expireSubscriptionsInDatabase, insertLaunchSession, insertRefreshToken, insertUser, loadAuthStore, persistSubscriptionEvent, revokeAccessSession as revokeAccessSessionInDatabase, revokeRefreshToken as revokeRefreshTokenInDatabase, setTitleScope, setUserRole, updateLaunchSession, updateProviderTokenHash, upsertDevice } from "./db/auth-repository.js";
+import { cleanupRateLimitWindows, consumePersistentRateLimit } from "./db/rate-limit-repository.js";
 import { insertAuditEvent } from "./db/audit-repository.js";
 import { insertLaunchJournal, loadInstallations, upsertInstallation } from "./db/installation-repository.js";
 import { insertBugReport, insertChatMessage, insertChatThread, insertNotificationOutbox, insertSource, loadSupportStore, processNotificationOutbox, updateSourceStatus } from "./db/support-repository.js";
@@ -70,6 +73,7 @@ import { validateManifest } from "@lumatl/shared-types";
 import { verifyLoaderUpdateManifest, verifyManifestSignature } from "../../../tools/package-builder/src/index.js";
 import { engineAdapters, findEngineAdapter } from "./adapters.js";
 import { readApiRuntimeConfig } from "./config.js";
+import { InMemoryRateLimiter, positiveEnvNumber } from "./rate-limit.js";
 
 const app = Fastify({ logger: true });
 const runtimeConfig = readApiRuntimeConfig();
@@ -110,6 +114,8 @@ if (persistencePool) {
 }
 let subscriptionReconcileTimer: NodeJS.Timeout | undefined;
 let notificationOutboxTimer: NodeJS.Timeout | undefined;
+let housekeepingTimer: NodeJS.Timeout | undefined;
+const memoryRateLimiter = new InMemoryRateLimiter();
 
 function bearerToken(request: { headers: Record<string, string | string[] | undefined> }): string | null {
   const header = request.headers.authorization;
@@ -121,6 +127,97 @@ function authenticatedRequest(request: { headers: Record<string, string | string
   const token = bearerToken(request);
   return token ? authenticateAccessToken(authStore, token, authSecret) : null;
 }
+
+type RateLimitRule = {
+  scope: string;
+  limit: number;
+  windowMs: number;
+  identity: "ip" | "actor";
+};
+
+function rateLimitRule(request: { method: string; url: string }): RateLimitRule | null {
+  const path = request.url.split("?")[0];
+  const method = request.method.toUpperCase();
+  if (method === "POST" && path === "/auth/login") {
+    return {
+      scope: "auth-login",
+      limit: positiveEnvNumber(process.env, "LUMATL_LOGIN_RATE_LIMIT", 10),
+      windowMs: positiveEnvNumber(process.env, "LUMATL_LOGIN_RATE_WINDOW_MS", 15 * 60 * 1000),
+      identity: "ip",
+    };
+  }
+  if (method === "POST" && path === "/auth/refresh") {
+    return {
+      scope: "auth-refresh",
+      limit: positiveEnvNumber(process.env, "LUMATL_REFRESH_RATE_LIMIT", 30),
+      windowMs: positiveEnvNumber(process.env, "LUMATL_REFRESH_RATE_WINDOW_MS", 15 * 60 * 1000),
+      identity: "ip",
+    };
+  }
+  if (method === "POST" && path.startsWith("/billing/webhooks/")) {
+    return {
+      scope: "billing-webhook",
+      limit: positiveEnvNumber(process.env, "LUMATL_WEBHOOK_RATE_LIMIT", 120),
+      windowMs: positiveEnvNumber(process.env, "LUMATL_WEBHOOK_RATE_WINDOW_MS", 60 * 1000),
+      identity: "ip",
+    };
+  }
+  if (method === "POST" && path === "/bug-reports") {
+    return {
+      scope: "bug-report",
+      limit: positiveEnvNumber(process.env, "LUMATL_BUG_REPORT_RATE_LIMIT", 20),
+      windowMs: positiveEnvNumber(process.env, "LUMATL_BUG_REPORT_RATE_WINDOW_MS", 60 * 60 * 1000),
+      identity: "actor",
+    };
+  }
+  if (method === "POST" && path.startsWith("/releases/") && path.endsWith("/artifact")) {
+    return {
+      scope: "artifact-upload",
+      limit: positiveEnvNumber(process.env, "LUMATL_ARTIFACT_RATE_LIMIT", 20),
+      windowMs: positiveEnvNumber(process.env, "LUMATL_ARTIFACT_RATE_WINDOW_MS", 60 * 60 * 1000),
+      identity: "actor",
+    };
+  }
+  if (method === "POST" && path === "/launch-sessions") {
+    return {
+      scope: "launch-session",
+      limit: positiveEnvNumber(process.env, "LUMATL_LAUNCH_RATE_LIMIT", 30),
+      windowMs: positiveEnvNumber(process.env, "LUMATL_LAUNCH_RATE_WINDOW_MS", 60 * 1000),
+      identity: "actor",
+    };
+  }
+  if (method === "POST" && (path === "/chat/threads" || path.endsWith("/messages"))) {
+    return {
+      scope: "chat-write",
+      limit: positiveEnvNumber(process.env, "LUMATL_CHAT_RATE_LIMIT", 60),
+      windowMs: positiveEnvNumber(process.env, "LUMATL_CHAT_RATE_WINDOW_MS", 60 * 1000),
+      identity: "actor",
+    };
+  }
+  return null;
+}
+
+function requestRateIdentity(request: { ip: string; headers: Record<string, string | string[] | undefined> }, identity: RateLimitRule["identity"]): string {
+  if (identity === "ip") return request.ip || "unknown";
+  const token = bearerToken(request);
+  return token ? `actor:${hashOpaqueToken(token)}` : `ip:${request.ip || "unknown"}`;
+}
+
+app.addHook("onRequest", async (request, reply) => {
+  if (process.env.NODE_ENV === "test") return;
+  const rule = rateLimitRule(request);
+  if (!rule) return;
+  const key = `${rule.scope}:${requestRateIdentity(request, rule.identity)}`;
+  const decision = persistencePool
+    ? await consumePersistentRateLimit(persistencePool, key, rule.limit, rule.windowMs)
+    : memoryRateLimiter.consume(key, rule.limit, rule.windowMs);
+  if (!decision.allowed) {
+    return reply
+      .code(429)
+      .header("retry-after", String(decision.retry_after_seconds))
+      .send({ error: "rate_limit_exceeded", retry_after_seconds: decision.retry_after_seconds });
+  }
+});
 
 function actorFor(auth: NonNullable<ReturnType<typeof authenticatedRequest>>): ReleaseWorkflowActor {
   return { user_id: auth.user.id, roles: auth.user.roles, assigned_game_ids: auth.user.assigned_game_ids };
@@ -204,7 +301,40 @@ async function reconcileSubscriptionAccess(): Promise<string[]> {
   return expiredUserIds;
 }
 
+async function runHousekeeping(): Promise<void> {
+  const refreshRetentionMs = positiveEnvNumber(process.env, "LUMATL_REFRESH_RETENTION_MS", 7 * 24 * 60 * 60 * 1000);
+  const revokedSessionRetentionMs = positiveEnvNumber(process.env, "LUMATL_REVOKED_SESSION_RETENTION_MS", 30 * 24 * 60 * 60 * 1000);
+  const rateLimitRetentionMs = positiveEnvNumber(process.env, "LUMATL_RATE_LIMIT_RETENTION_MS", 24 * 60 * 60 * 1000);
+  const expiredLaunchSessions = expireLaunchSessionsInMemory(authStore);
+  const persistedExpiredLaunchSessions = persistencePool
+    ? await expireLaunchSessionsInDatabase(persistencePool)
+    : 0;
+  const expiredRefreshTokens = persistencePool
+    ? (await cleanupAuthState(persistencePool, refreshRetentionMs, revokedSessionRetentionMs)).refresh_tokens
+    : cleanupExpiredRefreshTokens(authStore);
+  const deletedRateLimitWindows = persistencePool
+    ? await cleanupRateLimitWindows(persistencePool, rateLimitRetentionMs)
+    : 0;
+  if (expiredLaunchSessions || persistedExpiredLaunchSessions || expiredRefreshTokens || deletedRateLimitWindows) {
+    app.log.info(
+      { expiredLaunchSessions, persistedExpiredLaunchSessions, expiredRefreshTokens, deletedRateLimitWindows },
+      "API housekeeping completed",
+    );
+  }
+}
+
 app.get("/health", async () => ({ ok: true, service: "lumatl-api" }));
+app.get("/ready", async (_request, reply) => {
+  if (!persistencePool) {
+    return { ok: true, service: "lumatl-api", mode: process.env.NODE_ENV === "production" ? "persistent" : "development" };
+  }
+  try {
+    await persistencePool.query("SELECT 1");
+    return { ok: true, service: "lumatl-api", mode: "persistent", database: "ready" };
+  } catch {
+    return reply.code(503).send({ ok: false, service: "lumatl-api", database: "unavailable" });
+  }
+});
 app.get("/runtime/adapters", async () => ({ adapters: engineAdapters }));
 app.get("/updates/loader", async (request, reply) => {
   const currentVersion = process.env.LUMATL_LOADER_VERSION ?? "0.1.0";
@@ -251,16 +381,17 @@ app.post("/auth/refresh", async (request, reply) => {
 });
 app.post("/auth/logout", async (request, reply) => {
   const auth = authenticatedRequest(request);
-  if (!auth) return reply.code(401).send({ error: "authentication_required" });
-
   const refreshToken = (request.body as { refresh_token?: string } | undefined)?.refresh_token?.trim();
-  revokeAccessSession(authStore, auth.claims.session_id);
+  if (!auth && !refreshToken) return reply.code(401).send({ error: "authentication_required" });
+  if (auth) revokeAccessSession(authStore, auth.claims.session_id);
   if (refreshToken) revokeRefreshToken(authStore, refreshToken);
   if (persistencePool) {
-    await revokeAccessSessionInDatabase(persistencePool, auth.claims.session_id, auth.user.id);
+    if (auth) await revokeAccessSessionInDatabase(persistencePool, auth.claims.session_id, auth.user.id);
     if (refreshToken) await revokeRefreshTokenInDatabase(persistencePool, refreshToken);
   }
-  await recordAudit(auth.user.id, "auth_logged_out", "auth_session", auth.claims.session_id, { refresh_token_revoked: Boolean(refreshToken) });
+  if (auth) {
+    await recordAudit(auth.user.id, "auth_logged_out", "auth_session", auth.claims.session_id, { refresh_token_revoked: Boolean(refreshToken) });
+  }
   return { ok: true };
 });
 app.post("/billing/webhooks/:provider", async (request, reply) => {
@@ -986,6 +1117,15 @@ if (process.env.NODE_ENV !== "test") {
       if (notificationOutboxTimer) clearInterval(notificationOutboxTimer);
     });
   }
+  const housekeepingIntervalMs = positiveEnvNumber(process.env, "LUMATL_HOUSEKEEPING_INTERVAL_MS", 15 * 60 * 1000);
+  void runHousekeeping().catch((error) => app.log.error({ error }, "API housekeeping failed"));
+  housekeepingTimer = setInterval(() => {
+    void runHousekeeping().catch((error) => app.log.error({ error }, "API housekeeping failed"));
+  }, housekeepingIntervalMs);
+  housekeepingTimer.unref?.();
+  app.addHook("onClose", async () => {
+    if (housekeepingTimer) clearInterval(housekeepingTimer);
+  });
 }
 
 if (process.env.NODE_ENV !== "test") {

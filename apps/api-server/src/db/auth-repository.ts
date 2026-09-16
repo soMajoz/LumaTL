@@ -256,3 +256,30 @@ export async function claimLaunchArtifact(client: AuthRepositoryClient, sessionI
   );
   return result.rows.length > 0;
 }
+
+export async function expireLaunchSessions(client: AuthRepositoryClient): Promise<number> {
+  const result = await client.query(
+    `UPDATE launch_sessions
+        SET status = 'expired', closed_at = COALESCE(closed_at, NOW())
+      WHERE status = 'active' AND expires_at <= NOW()
+      RETURNING id`,
+  );
+  return result.rows.length;
+}
+
+export async function cleanupAuthState(client: AuthRepositoryClient, refreshRetentionMs: number, revokedSessionRetentionMs: number): Promise<{ refresh_tokens: number; revoked_sessions: number }> {
+  const refreshTokens = await client.query(
+    `DELETE FROM refresh_tokens
+      WHERE expires_at <= NOW()
+         OR (revoked_at IS NOT NULL AND revoked_at < NOW() - ($1::double precision * INTERVAL '1 millisecond'))
+      RETURNING id`,
+    [refreshRetentionMs],
+  );
+  const revokedSessions = await client.query(
+    `DELETE FROM revoked_access_sessions
+      WHERE revoked_at < NOW() - ($1::double precision * INTERVAL '1 millisecond')
+      RETURNING session_id`,
+    [revokedSessionRetentionMs],
+  );
+  return { refresh_tokens: refreshTokens.rows.length, revoked_sessions: revokedSessions.rows.length };
+}

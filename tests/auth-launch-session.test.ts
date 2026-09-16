@@ -185,4 +185,36 @@ describe("authenticated launch sessions", () => {
     expect(refreshed.statusCode).toBe(401);
     expect(refreshed.json()).toEqual({ error: "invalid_refresh_token" });
   });
+
+  it("revokes a refresh token even when the access token has expired", async () => {
+    const login = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: "demo@lumatl.local",
+        password: "demo-password",
+        device_name: "Expired Logout QA",
+        device_fingerprint: "device-fingerprint-expired-logout",
+      },
+    });
+    expect(login.statusCode).toBe(200);
+    const credentials = login.json() as { refresh_token: string };
+
+    const logout = await app.inject({
+      method: "POST",
+      url: "/auth/logout",
+      headers: { authorization: "Bearer expired.invalid.token" },
+      payload: { refresh_token: credentials.refresh_token },
+    });
+    expect(logout.statusCode).toBe(200);
+    expect(logout.json()).toEqual({ ok: true });
+
+    const refreshed = await app.inject({
+      method: "POST",
+      url: "/auth/refresh",
+      payload: { refresh_token: credentials.refresh_token },
+    });
+    expect(refreshed.statusCode).toBe(401);
+    expect(refreshed.json()).toEqual({ error: "invalid_refresh_token" });
+  });
 });

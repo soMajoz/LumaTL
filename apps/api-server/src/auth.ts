@@ -359,6 +359,29 @@ export function closeLaunchSession(store: AuthStore, sessionId: string, userId: 
   return true;
 }
 
+export function expireLaunchSessions(store: AuthStore, now = Date.now()): number {
+  let expired = 0;
+  for (const [sessionId, session] of store.launchSessions) {
+    if (session.status === "active" && Date.parse(session.expires_at) <= now) {
+      store.launchSessions.set(sessionId, { ...session, status: "expired" });
+      store.providerTokenHashes.delete(sessionId);
+      expired += 1;
+    }
+  }
+  return expired;
+}
+
+export function cleanupExpiredRefreshTokens(store: AuthStore, now = Date.now()): number {
+  let removed = 0;
+  for (const [tokenHash, record] of store.refreshTokens) {
+    if (record.expires_at <= now) {
+      store.refreshTokens.delete(tokenHash);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
 export const authDefaults: {
   subscription_tier: SubscriptionTier;
   subscription_status: SubscriptionStatus;

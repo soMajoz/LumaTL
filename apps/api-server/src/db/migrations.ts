@@ -15,4 +15,5 @@ export const apiMigrations: readonly ApiMigration[] = [
   { id: "009_subscription_events", file: "migrations/009_subscription_events.sql" },
   { id: "010_notification_outbox", file: "migrations/010_notification_outbox.sql" },
   { id: "011_auth_revocation", file: "migrations/011_auth_revocation.sql" },
+  { id: "012_rate_limit_windows", file: "migrations/012_rate_limit_windows.sql" },
 ];

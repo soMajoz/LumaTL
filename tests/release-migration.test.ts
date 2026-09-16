@@ -23,6 +23,7 @@ describe("release workflow migration", () => {
       { id: "009_subscription_events", file: "migrations/009_subscription_events.sql" },
       { id: "010_notification_outbox", file: "migrations/010_notification_outbox.sql" },
       { id: "011_auth_revocation", file: "migrations/011_auth_revocation.sql" },
+      { id: "012_rate_limit_windows", file: "migrations/012_rate_limit_windows.sql" },
     ]);
   });
 
@@ -127,5 +128,12 @@ describe("release workflow migration", () => {
     expect(authRevocationSql).toContain("session_id TEXT PRIMARY KEY");
     expect(authRevocationSql).toContain("user_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT");
     expect(authRevocationSql).toContain("revoked_at TIMESTAMPTZ NOT NULL");
+  });
+
+  it("defines persistent API rate-limit windows", () => {
+    const rateLimitSql = readMigration("012_rate_limit_windows.sql");
+    expect(rateLimitSql).toContain("CREATE TABLE IF NOT EXISTS api_rate_limit_windows");
+    expect(rateLimitSql).toContain("bucket_key TEXT PRIMARY KEY");
+    expect(rateLimitSql).toContain("request_count INTEGER NOT NULL");
   });
 });

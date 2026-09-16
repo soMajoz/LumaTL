@@ -124,7 +124,7 @@ export async function loadCurrentUser(): Promise<AuthenticatedUser> {
 export async function logout(): Promise<void> {
   const accessToken = localStorage.getItem("lumatl.access_token");
   const refreshToken = localStorage.getItem("lumatl.refresh_token");
-  if (accessToken) {
+  if (accessToken || refreshToken) {
     await fetch(`${apiBase}/auth/logout`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${accessToken}` },
