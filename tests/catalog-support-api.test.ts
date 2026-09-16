@@ -125,7 +125,7 @@ describe("catalog, sources, reports, and chat API", () => {
       method: "PATCH",
       url: "/admin/users/translator-aurora/title-scopes/game-afterlight",
       headers: { authorization: `Bearer ${superAdmin.access_token}` },
-      payload: { enabled: true },
+      payload: { role: "translator", enabled: true },
     });
     expect(grantedScope.statusCode).toBe(200);
     expect(grantedScope.json().user.assigned_game_ids).toContain("game-afterlight");

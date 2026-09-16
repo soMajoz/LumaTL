@@ -37,6 +37,15 @@ describe("catalog support and communication policy", () => {
     expect(chatPermissions(publisher, "users", privateThread)).toMatchObject({ can_read: false, can_write: false });
   });
 
+  it("ignores a title scope when the corresponding staff role is revoked", () => {
+    const revokedPublisher = {
+      ...publisher,
+      roles: ["translator"] as const,
+      title_scopes: [{ game_id: "game-aurora", role: "publisher" as const }],
+    };
+    expect(chatPermissions(revokedPublisher, "users", userThread)).toMatchObject({ can_read: true, can_write: false });
+  });
+
   it("shows moderators every space except administration and users only the public user space", () => {
     expect(visibleChatSpaces({ user_id: "mod", roles: ["moderator"], assigned_game_ids: [] })).toEqual(["publishers", "users", "moderation"]);
     expect(visibleChatSpaces({ user_id: "user-1", roles: ["customer"], assigned_game_ids: [] })).toEqual(["users"]);

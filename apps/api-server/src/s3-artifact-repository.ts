@@ -1,5 +1,5 @@
 import { DecryptCommand, EncryptCommand, KMSClient } from "@aws-sdk/client-kms";
-import { GetObjectCommand, PutObjectCommand, S3Client, type PutObjectCommandInput } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client, type PutObjectCommandInput } from "@aws-sdk/client-s3";
 import type { KmsKeyEnvelope, TranslationKeyEnvelope, TranslationPackageManifest } from "@lumatl/shared-types";
 import { unwrapDataKey, wrapDataKey } from "../../../tools/package-builder/src/index.js";
 import type { StoredTranslationArtifact, TranslationArtifactRepository } from "./translation-artifacts.js";
@@ -115,6 +115,13 @@ export class S3ArtifactRepository implements TranslationArtifactRepository {
       },
     };
     await this.options.client.send(new PutObjectCommand(commandInput));
+  }
+
+  async delete(packageId: string): Promise<void> {
+    await this.options.client.send(new DeleteObjectCommand({
+      Bucket: this.options.bucket,
+      Key: this.objectKey(packageId),
+    }));
   }
 
   async rewrap(packageId: string, targetKmsKeyId: string): Promise<void> {

@@ -152,9 +152,16 @@ describe("release workflow API", () => {
       method: "POST",
       url: `/release-archives/${archiveId}/purge`,
       headers: { authorization: `Bearer ${superAdmin.access_token}` },
+      payload: { reason: "Retention policy approved" },
     });
     expect(purged.statusCode).toBe(200);
     expect(purged.json().archive).toMatchObject({ release_id: releaseId, purged_by: "user-super-admin" });
+    const artifactAfterPurge = await app.inject({
+      method: "POST",
+      url: `/launch-sessions/${"missing-after-purge"}/provider-grant`,
+      headers: { authorization: `Bearer ${publisher.access_token}` },
+    });
+    expect(artifactAfterPurge.statusCode).toBe(404);
 
     const deleted = await app.inject({ method: "DELETE", url: `/releases/${releaseId}`, headers: { authorization: `Bearer ${publisher.access_token}` } });
     expect(deleted.statusCode).toBe(404);

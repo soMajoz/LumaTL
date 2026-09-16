@@ -234,11 +234,13 @@ function actorFor(auth: NonNullable<ReturnType<typeof authenticatedRequest>>): R
 function staffAssignments() {
   return [...authStore.users.values()].flatMap((user) => {
     if (user.title_scopes?.length) {
-      return user.title_scopes.map((scope) => ({
-        user_id: user.id,
-        game_id: scope.game_id,
-        roles: [scope.role] as readonly SystemRole[],
-      }));
+      return user.title_scopes
+        .filter((scope) => user.roles.includes(scope.role))
+        .map((scope) => ({
+          user_id: user.id,
+          game_id: scope.game_id,
+          roles: [scope.role] as readonly SystemRole[],
+        }));
     }
     return user.assigned_game_ids.map((game_id) => ({
       user_id: user.id,
@@ -257,6 +259,17 @@ function hasActiveTitleScope(
   return user.title_scopes?.length
     ? user.title_scopes.some((scope) => scope.game_id === gameId && scope.role === role)
     : user.assigned_game_ids.includes(gameId);
+}
+
+function deriveActiveScopes(
+  roles: readonly SystemRole[],
+  scopes: readonly import("@lumatl/shared-types").StaffTitleScope[],
+): { title_scopes: import("@lumatl/shared-types").StaffTitleScope[]; assigned_game_ids: string[] } {
+  const title_scopes = scopes.filter((scope) => roles.includes(scope.role));
+  return {
+    title_scopes,
+    assigned_game_ids: [...new Set(title_scopes.map((scope) => scope.game_id))],
+  };
 }
 
 function releaseStatusCode(code: string): number {
@@ -607,7 +620,8 @@ app.patch("/admin/users/:id/roles/:role", async (request, reply) => {
   if (persistencePool) await setUserRole(persistencePool, id, role, enabled);
   const user = authStore.users.get(id)!;
   const roles = enabled ? [...new Set([...user.roles, role])] : user.roles.filter((candidate) => candidate !== role);
-  authStore.users.set(id, { ...user, roles });
+  const derived = deriveActiveScopes(roles, user.title_scopes ?? []);
+  authStore.users.set(id, { ...user, roles, ...derived });
   await recordAudit(auth.user.id, enabled ? "user_role_granted" : "user_role_revoked", "user", id, { role });
   return { user: { id, email: user.email, roles, assigned_game_ids: user.assigned_game_ids, title_scopes: user.title_scopes ?? [] } };
 });
@@ -626,10 +640,10 @@ app.patch("/admin/users/:id/title-scopes/:gameId", async (request, reply) => {
   const nextScopes = enabled
     ? [...titleScopes.filter((scope) => scope.game_id !== gameId || scope.role !== role), { game_id: gameId, role: role as import("@lumatl/shared-types").StaffTitleRole }]
     : titleScopes.filter((scope) => !(scope.game_id === gameId && scope.role === role));
-  const assigned_game_ids = [...new Set(nextScopes.map((scope) => scope.game_id))];
-  authStore.users.set(id, { ...user, assigned_game_ids, title_scopes: nextScopes });
+  const derived = deriveActiveScopes(user.roles, nextScopes);
+  authStore.users.set(id, { ...user, ...derived });
   await recordAudit(auth.user.id, enabled ? "title_scope_granted" : "title_scope_revoked", "user", id, { game_id: gameId, role });
-  return { user: { id, email: user.email, roles: user.roles, assigned_game_ids, title_scopes: nextScopes } };
+  return { user: { id, email: user.email, roles: user.roles, ...derived } };
 });
 app.post("/admin/categories", async (request, reply) => {
   const auth = authenticatedRequest(request);
@@ -842,11 +856,18 @@ app.post("/release-archives/:id/purge", async (request, reply) => {
   const archiveId = (request.params as { id: string }).id;
   const archive = archiveStore.get(archiveId);
   if (!archive) return reply.code(404).send({ error: "release_archive_not_found" });
+  const reason = (request.body as { reason?: string } | undefined)?.reason?.trim();
+  if (!reason) return reply.code(400).send({ error: "purge_reason_required" });
   const purgedAt = new Date().toISOString();
-  const updated = { ...archive, purged_at: purgedAt, purged_by: auth.user.id };
+  const updated = { ...archive, purged_at: purgedAt, purged_by: auth.user.id, reason: archive.reason ? `${archive.reason}; purge: ${reason}` : `purge: ${reason}` };
+  try {
+    await artifactRepository.delete(archive.snapshot.package_id);
+  } catch (error) {
+    return reply.code(409).send({ error: "artifact_purge_failed", reason: error instanceof Error ? error.message : "unknown" });
+  }
   if (persistencePool) await purgeReleaseArchive(persistencePool, archive.id, auth.user.id, purgedAt);
+  await recordAudit(auth.user.id, "release_archive_purged", "translation_release_archive", archive.id, { release_id: archive.release_id, reason });
   archiveStore.delete(archive.id);
-  await recordAudit(auth.user.id, "release_archive_purged", "translation_release_archive", archive.id, { release_id: archive.release_id });
   return { archive: updated };
 });
 app.get("/approval-requests", async (request, reply) => {
@@ -1131,7 +1152,13 @@ app.post("/launch-sessions", async (request, reply) => {
   if (persistencePool) {
     const providerTokenHash = authStore.providerTokenHashes.get(grant.session.id);
     if (!providerTokenHash) return reply.code(500).send({ error: "launch_session_persistence_failed" });
-    await insertLaunchSession(persistencePool, grant.session, providerTokenHash);
+    try {
+      await insertLaunchSession(persistencePool, grant.session, providerTokenHash);
+    } catch (error) {
+      authStore.launchSessions.delete(grant.session.id);
+      authStore.providerTokenHashes.delete(grant.session.id);
+      throw error;
+    }
   }
   await recordLaunchJournal(grant.session.id, auth.user.id, "session_created", { game_id: body.game_id, game_version: body.game_version });
   await recordLaunchJournal(grant.session.id, auth.user.id, "entitlement_verified", { release_id: selection.release.id });

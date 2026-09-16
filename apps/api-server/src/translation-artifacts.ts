@@ -14,6 +14,7 @@ export type StoredTranslationArtifact = {
 export type TranslationArtifactRepository = {
   get(packageId: string): Promise<StoredTranslationArtifact | null>;
   put(input: { package_id: string; manifest: TranslationPackageManifest; ciphertext: Buffer; data_key: Buffer }): Promise<void>;
+  delete(packageId: string): Promise<void>;
 };
 
 export function decodeBase64UrlStrict(value: string, maxBytes?: number): Buffer | null {
@@ -41,6 +42,10 @@ class MemoryArtifactRepository implements TranslationArtifactRepository {
 
   async put(input: { package_id: string; manifest: TranslationPackageManifest; ciphertext: Buffer; data_key: Buffer }): Promise<void> {
     this.records.set(input.package_id, { ...input, ciphertext: Buffer.from(input.ciphertext), data_key: Buffer.from(input.data_key) });
+  }
+
+  async delete(packageId: string): Promise<void> {
+    this.records.delete(packageId);
   }
 }
 
@@ -87,6 +92,12 @@ class FileArtifactRepository implements TranslationArtifactRepository {
       await unlink(temporary).catch(() => undefined);
       throw error;
     }
+  }
+
+  async delete(packageId: string): Promise<void> {
+    await unlink(this.path(packageId)).catch((error) => {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    });
   }
 }
 

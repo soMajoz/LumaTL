@@ -132,8 +132,10 @@ export default function Admin() {
   };
   const purgeArchive = async (archive: ReleaseArchive) => {
     if (!token || !user.roles.includes("super_admin")) return;
+    const reason = window.prompt("Reason for permanent purge (required):");
+    if (!reason?.trim()) return;
     if (!window.confirm("Permanently remove this archived snapshot? The audit event remains.")) return;
-    await request(`/release-archives/${archive.id}/purge`, token, { method: "POST" });
+    await request(`/release-archives/${archive.id}/purge`, token, { method: "POST", body: JSON.stringify({ reason: reason.trim() }) });
     await reload();
   };
   const toggleRole = async (partner: PartnerUser, role: string) => {

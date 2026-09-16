@@ -47,4 +47,23 @@ describe("S3 artifact repository", () => {
     expect(loaded?.ciphertext.toString()).toBe("ciphertext");
     expect(loaded?.data_key).toEqual(dataKey);
   });
+
+  it("deletes an artifact object by its validated package key", async () => {
+    let deletedKey = "";
+    const client: S3ArtifactClient = {
+      async send(command) {
+        const input = (command as { input: { Key?: string } }).input;
+        deletedKey = input.Key ?? "";
+        return {};
+      },
+    };
+    const repository = new S3ArtifactRepository({
+      client,
+      bucket: "lumatl-test",
+      prefix: "artifacts",
+      masterKey: randomBytes(32),
+    });
+    await repository.delete("package-1");
+    expect(deletedKey).toBe("artifacts/package-1.json");
+  });
 });

@@ -170,8 +170,8 @@ POST /chat/threads/:id/messages
 
 Latest local verification:
 
-- `pnpm test`: 32 test files, 112 tests passed.
-- Current post-checkpoint target after package publishing, scoped staff workspace, adapter negotiation, fingerprint unification, upload hardening, and staging/runtime packaging: 32 test files, 112 tests passed.
+- `pnpm test`: 32 test files, 114 tests passed.
+- Current post-checkpoint target after package publishing, scoped staff workspace, adapter negotiation, fingerprint unification, upload hardening, staging/runtime packaging, and purge/role-revoke hardening: 32 test files, 114 tests passed.
 - `pnpm typecheck`: passed.
 - `pnpm build`: API, admin panel, website, desktop, package-builder, and Ren'Py inspector passed.
 - `cargo fmt --manifest-path apps/desktop-loader/src-tauri/Cargo.toml -- --check`: passed.

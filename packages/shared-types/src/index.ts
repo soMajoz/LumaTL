@@ -337,7 +337,7 @@ function isTitleStaff(actor: ReleaseWorkflowActor): boolean {
 
 function hasAnyTitleScope(actor: ReleaseWorkflowActor, gameId: string): boolean {
   return actor.title_scopes?.length
-    ? actor.title_scopes.some((scope) => scope.game_id === gameId)
+    ? actor.title_scopes.some((scope) => scope.game_id === gameId && actor.roles.includes(scope.role))
     : actor.assigned_game_ids.includes(gameId);
 }
 

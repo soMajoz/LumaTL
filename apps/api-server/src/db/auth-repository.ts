@@ -66,6 +66,8 @@ export async function loadAuthStore(client: AuthRepositoryClient, store: AuthSto
   store.users.clear();
   for (const row of users.rows) {
     const id = String(row.id);
+    const rolesForUser = rolesByUser.get(id) ?? ["customer"];
+    const activeScopes = (titleScopesByUser.get(id) ?? []).filter((scope) => rolesForUser.includes(scope.role));
     const user: AuthUserRecord = {
       id,
       email: String(row.email),
@@ -73,9 +75,9 @@ export async function loadAuthStore(client: AuthRepositoryClient, store: AuthSto
       subscription_tier: (row.tier ?? "free") as SubscriptionTier,
       subscription_status: (row.status ?? "cancelled") as SubscriptionStatus,
       subscription_ends_at: row.ends_at ? new Date(String(row.ends_at)).toISOString() : undefined,
-      roles: rolesByUser.get(id) ?? ["customer"],
-      assigned_game_ids: gamesByPublisher.get(id) ?? [],
-      title_scopes: titleScopesByUser.get(id) ?? [],
+      roles: rolesForUser,
+      assigned_game_ids: [...new Set(activeScopes.map((scope) => scope.game_id))],
+      title_scopes: activeScopes,
     };
     store.users.set(id, user);
   }
