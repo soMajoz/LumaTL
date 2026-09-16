@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createSupportStore } from "../apps/api-server/src/support";
-import { loadSupportStore, insertChatMessage, insertChatThread, insertNotification, insertSource, type SupportRepositoryClient } from "../apps/api-server/src/db/support-repository";
+import { loadSupportStore, insertChatMessage, insertChatThread, insertNotification, insertNotificationOutbox, insertSource, processNotificationOutbox, type SupportRepositoryClient } from "../apps/api-server/src/db/support-repository";
 
 describe("support repository", () => {
   it("hydrates support and chat state from normalized rows", async () => {
@@ -31,5 +31,22 @@ describe("support repository", () => {
     await insertChatThread(client, { id: "thread-1", space: "users", visibility: "public", game_id: "game-1" });
     await insertChatMessage(client, { id: "message-1", thread_id: "thread-1", author_user_id: "user-1", body: "Hello", created_at: "2026-01-01T00:00:00Z" });
     expect(writes).toEqual(expect.arrayContaining([expect.stringContaining("INSERT INTO game_sources"), expect.stringContaining("INSERT INTO notifications"), expect.stringContaining("INSERT INTO chat_threads"), expect.stringContaining("INSERT INTO chat_messages")]));
+  });
+
+  it("moves pending outbox notifications to sent notifications idempotently", async () => {
+    const queries: string[] = [];
+    const client: SupportRepositoryClient = {
+      async query(text) {
+        queries.push(text);
+        if (text.includes("FROM notification_outbox")) {
+          return { rows: [{ id: "notification-bug-1-translator-1", user_id: "translator-1", kind: "bug_report", game_id: "game-1", bug_report_id: "bug-1", payload: { report_id: "bug-1" }, attempts: 0 }] };
+        }
+        return { rows: [] };
+      },
+    };
+    await insertNotificationOutbox(client, { user_id: "translator-1", kind: "bug_report", game_id: "game-1", report_id: "bug-1" });
+    const processed = await processNotificationOutbox(client);
+    expect(processed).toBe(1);
+    expect(queries).toEqual(expect.arrayContaining([expect.stringContaining("INSERT INTO notification_outbox"), expect.stringContaining("FROM notification_outbox"), expect.stringContaining("INSERT INTO notifications"), expect.stringContaining("UPDATE notification_outbox")]));
   });
 });

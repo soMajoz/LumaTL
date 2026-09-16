@@ -3,6 +3,10 @@ import type { SupportStore } from "../support.js";
 
 export type SupportRepositoryClient = {
   query(text: string, values?: readonly unknown[]): Promise<{ rows: readonly Record<string, unknown>[] }>;
+  connect?: () => Promise<{
+    query(text: string, values?: readonly unknown[]): Promise<{ rows: readonly Record<string, unknown>[] }>;
+    release(): void;
+  }>;
 };
 
 function iso(value: unknown): string {
@@ -89,6 +93,59 @@ export async function insertNotification(client: SupportRepositoryClient, notifi
      ON CONFLICT (id) DO NOTHING`,
     [`notification-${notification.report_id}-${notification.user_id}`, notification.user_id, notification.kind, notification.game_id, notification.report_id, JSON.stringify({ report_id: notification.report_id })],
   );
+}
+
+export async function insertNotificationOutbox(client: SupportRepositoryClient, notification: BugReportNotification): Promise<void> {
+  await client.query(
+    `INSERT INTO notification_outbox (id, user_id, kind, game_id, bug_report_id, payload, status)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'pending')
+     ON CONFLICT (id) DO NOTHING`,
+    [`notification-${notification.report_id}-${notification.user_id}`, notification.user_id, notification.kind, notification.game_id, notification.report_id, JSON.stringify({ report_id: notification.report_id })],
+  );
+}
+
+export async function processNotificationOutbox(client: SupportRepositoryClient, limit = 50): Promise<number> {
+  const connection = client.connect ? await client.connect() : null;
+  const runner = connection ?? client;
+  try {
+    await runner.query("BEGIN");
+    const pending = await runner.query(
+      `SELECT id, user_id, kind, game_id, bug_report_id, payload, attempts
+         FROM notification_outbox
+        WHERE status = 'pending' AND next_attempt_at <= NOW()
+        ORDER BY created_at ASC
+        LIMIT $1
+        FOR UPDATE SKIP LOCKED`,
+      [limit],
+    );
+    for (const row of pending.rows) {
+      const notification: BugReportNotification = {
+        user_id: String(row.user_id),
+        kind: row.kind as BugReportNotification["kind"],
+        game_id: String(row.game_id),
+        report_id: String(row.bug_report_id ?? (row.payload as { report_id?: string })?.report_id ?? ""),
+      };
+      await runner.query(
+        `INSERT INTO notifications (id, user_id, kind, game_id, bug_report_id, payload)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+         ON CONFLICT (id) DO NOTHING`,
+        [String(row.id), notification.user_id, notification.kind, notification.game_id, notification.report_id, JSON.stringify({ report_id: notification.report_id })],
+      );
+      await runner.query(
+        `UPDATE notification_outbox
+            SET status = 'sent', attempts = attempts + 1, sent_at = NOW(), last_error = NULL
+          WHERE id = $1`,
+        [String(row.id)],
+      );
+    }
+    await runner.query("COMMIT");
+    return pending.rows.length;
+  } catch (error) {
+    await runner.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    connection?.release();
+  }
 }
 
 export async function insertChatThread(client: SupportRepositoryClient, thread: ChatThread): Promise<void> {

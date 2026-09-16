@@ -107,7 +107,7 @@ POST /releases/:id/artifact
 
 The shared domain layer contains a deterministic release resolver and the demo API exposes `GET /games/:id/translation?version=...`. It selects the newest active published release for the exact detected game version, ignores draft/archived/withdrawn releases and releases above the user's tier, and never substitutes a nearby version. `POST /auth/login` uses scrypt password verification, issues signed short-lived access/refresh tokens, and binds the session to a device fingerprint. `POST /launch-sessions` performs the online entitlement/device/version check on every translated launch and creates a short-lived launch session. No-database tests use in-memory fixtures; PostgreSQL migrations `001_release_workflow.sql` through `009_subscription_events.sql` define persistent users, roles, releases, approvals, devices, subscriptions, refresh tokens, installations, launch journal, billing events, launch sessions, sources, bug reports, notifications, chat records, catalog metadata, archives, artifact claim state, engine adapters, and staff title scopes.
 
-The API uses demo data only when no database is configured. It has a PostgreSQL pool factory, checksum-protected transactional migration runner, normalized release/auth/support/catalog repositories and audit repository. With `DATABASE_URL`, migrations run before the server starts, users/roles/scopes/devices/refresh hashes/installations/launch journal, releases/approvals, billing events, sources/bug reports/notifications, catalog metadata and chat threads/messages are loaded from PostgreSQL, and their mutations use parameterized repository writes; provider grants are atomically claimed in PostgreSQL. Staff title scopes support translator/publisher/reviewer roles, and admin endpoints manage role/scope changes with audit events. The release workflow supports title-scoped uploads, artifact validation, review, publication, withdrawal, archive browsing and super-admin purge. Publisher publication/destructive operations become `ApprovalRequest` records; there is no physical release delete endpoint. Artifact storage supports persistent local and S3-compatible AWS/R2/MinIO backends with AES256 or aws:kms server-side encryption; when an AWS KMS key ID is configured, DEK envelopes use KMS Encrypt/Decrypt with package-id encryption context. Billing webhooks are HMAC-validated when configured and idempotent by provider event ID.
+The API uses demo data only when no database is configured. It has a PostgreSQL pool factory, checksum-protected transactional migration runner, normalized release/auth/support/catalog repositories and audit repository. With `DATABASE_URL`, migrations run before the server starts, users/roles/scopes/devices/refresh hashes/installations/launch journal, releases/approvals, billing events, sources/bug reports/notifications/outbox, catalog metadata and chat threads/messages are loaded from PostgreSQL, and their mutations use parameterized repository writes; provider grants are atomically claimed in PostgreSQL. Staff title scopes support translator/publisher/reviewer roles, and admin endpoints manage role/scope changes with audit events. The release workflow supports title-scoped uploads, artifact validation, review, publication, withdrawal, archive browsing and super-admin purge. Publisher publication/destructive operations become `ApprovalRequest` records; there is no physical release delete endpoint. Artifact storage supports persistent local and S3-compatible AWS/R2/MinIO backends with AES256 or aws:kms server-side encryption; when an AWS KMS key ID is configured, DEK envelopes use KMS Encrypt/Decrypt with package-id encryption context. Billing webhooks are HMAC-validated when configured and idempotent by provider event ID.
 
 The package builder has RSA-SHA256 manifest signing/verification, SHA-256 file hashing, AES-256-GCM payload encryption/decryption and DEK envelope wrapping helpers. Publishers/admins can upload a scoped manifest/ciphertext/data-key release artifact; API validation checks game/version/tier, manifest paths/signature when configured, ciphertext size/hash and GCM authentication, then stores ciphertext plus wrapped DEK. The Ren'Py bootstrap speaks the versioned authenticated newline JSON protocol over a Windows Named Pipe. The Tauri shell makes the one-time provider-grant request, receives per-launch ephemeral ciphertext/key outside React, validates/decrypts in memory, starts the provider, injects a temporary bootstrap into `game/`, launches the verified executable, records native lifecycle events, and removes the bootstrap after exit.
 
@@ -117,7 +117,7 @@ Last test run:
 
 ```text
 Test Files  25 passed (25)
-Tests       79 passed (79)
+Tests       81 passed (81)
 ```
 
 Successful builds: desktop Vite, Tauri release, website, admin panel, API TypeScript, Ren'Py inspector and package-builder.
@@ -151,11 +151,11 @@ pnpm --filter @lumatl/desktop-loader tauri:build
 
 ## Next priorities
 
-1. Replace the remaining no-database fallback path in deployed environments with provisioned PostgreSQL and add token revocation/device limits/outbox delivery.
-2. Add KMS-backed envelope-key rotation and migration for existing S3 artifacts.
+1. Replace the remaining no-database fallback path in deployed environments with provisioned PostgreSQL and add token revocation/device limits.
+2. Add KMS key rotation migration/reporting for existing S3 envelopes.
 3. Add signed launcher/adapter updates and a real Ren'Py fixture.
 4. Add more platform discovery providers beyond bounded default roots.
-5. Add billing reconciliation/expiry jobs for the selected provider.
+5. Add billing provider reconciliation jobs and entitlement audit reporting.
 6. Expand admin upload UI with progress, manifest signature tooling and validation details.
 7. Add provider lease/heartbeat, zeroization/cleanup and end-to-end game-process tests.
 8. Run visual QA at desktop 1366x768/1920x1080 and mobile widths.

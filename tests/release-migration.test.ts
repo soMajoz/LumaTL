@@ -21,6 +21,7 @@ describe("release workflow migration", () => {
       { id: "007_engine_adapters", file: "migrations/007_engine_adapters.sql" },
       { id: "008_installations_launch_journal", file: "migrations/008_installations_launch_journal.sql" },
       { id: "009_subscription_events", file: "migrations/009_subscription_events.sql" },
+      { id: "010_notification_outbox", file: "migrations/010_notification_outbox.sql" },
     ]);
   });
 
@@ -108,5 +109,13 @@ describe("release workflow migration", () => {
   it("deduplicates billing webhook events", () => {
     expect(readMigration("009_subscription_events.sql")).toContain("CREATE TABLE IF NOT EXISTS subscription_events");
     expect(readMigration("009_subscription_events.sql")).toContain("event_id TEXT PRIMARY KEY");
+  });
+
+  it("keeps notification delivery retryable and idempotent", () => {
+    const outboxSql = readMigration("010_notification_outbox.sql");
+    expect(outboxSql).toContain("CREATE TABLE IF NOT EXISTS notification_outbox");
+    expect(outboxSql).toContain("status TEXT NOT NULL");
+    expect(outboxSql).toContain("attempts INTEGER NOT NULL");
+    expect(outboxSql).toContain("notification_outbox_pending_lookup");
   });
 });

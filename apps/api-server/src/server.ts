@@ -47,7 +47,7 @@ import { applyMigrations } from "./db/runner.js";
 import { claimLaunchArtifact, expireSubscriptions as expireSubscriptionsInDatabase, insertLaunchSession, insertRefreshToken, loadAuthStore, persistSubscriptionEvent, setTitleScope, setUserRole, updateLaunchSession, updateProviderTokenHash, upsertDevice } from "./db/auth-repository.js";
 import { insertAuditEvent } from "./db/audit-repository.js";
 import { insertLaunchJournal, loadInstallations, upsertInstallation } from "./db/installation-repository.js";
-import { insertBugReport, insertChatMessage, insertChatThread, insertNotification, insertSource, loadSupportStore, updateSourceStatus } from "./db/support-repository.js";
+import { insertBugReport, insertChatMessage, insertChatThread, insertNotificationOutbox, insertSource, loadSupportStore, processNotificationOutbox, updateSourceStatus } from "./db/support-repository.js";
 import { assignGameCategory, catalogForTierFromStore, createCatalogStore, insertCategory, insertGame, loadCatalogStore, updateGameStatus } from "./db/catalog-repository.js";
 import {
   insertApprovalRequest,
@@ -100,6 +100,7 @@ if (persistencePool) {
   for (const archive of await loadReleaseArchives(persistencePool)) archiveStore.set(archive.id, archive);
 }
 let subscriptionReconcileTimer: NodeJS.Timeout | undefined;
+let notificationOutboxTimer: NodeJS.Timeout | undefined;
 
 function bearerToken(request: { headers: Record<string, string | string[] | undefined> }): string | null {
   const header = request.headers.authorization;
@@ -730,7 +731,8 @@ app.post("/bug-reports", async (request, reply) => {
   addNotifications(supportStore, notifications);
   if (persistencePool) {
     await insertBugReport(persistencePool, report);
-    for (const notification of notifications) await insertNotification(persistencePool, notification);
+    for (const notification of notifications) await insertNotificationOutbox(persistencePool, notification);
+    await processNotificationOutbox(persistencePool);
   }
   return reply.code(201).send({ report, notifications_created: notifications.length });
 });
@@ -933,6 +935,16 @@ if (process.env.NODE_ENV !== "test") {
   app.addHook("onClose", async () => {
     if (subscriptionReconcileTimer) clearInterval(subscriptionReconcileTimer);
   });
+  const outboxIntervalMs = Number(process.env.LUMATL_NOTIFICATION_OUTBOX_INTERVAL_MS ?? 30_000);
+  if (persistencePool) {
+    notificationOutboxTimer = setInterval(() => {
+      void processNotificationOutbox(persistencePool).catch((error) => app.log.error({ error }, "notification outbox processing failed"));
+    }, outboxIntervalMs);
+    notificationOutboxTimer.unref?.();
+    app.addHook("onClose", async () => {
+      if (notificationOutboxTimer) clearInterval(notificationOutboxTimer);
+    });
+  }
 }
 
 if (process.env.NODE_ENV !== "test") {
