@@ -1,0 +1,163 @@
+# LumaTL production runbook
+
+This runbook is for the first Windows-first production deployment. It assumes:
+
+- PostgreSQL is the source of truth for users, catalog, releases, approvals, audit, sessions, installations, notifications, and rate-limit windows.
+- S3-compatible storage is used for encrypted translation artifacts.
+- The launcher is built on a Windows release runner with the update public key embedded.
+- Original game files are never stored or distributed by LumaTL.
+
+## Required secrets and configuration
+
+The API must fail closed in `NODE_ENV=production`. Provide:
+
+- `DATABASE_URL`
+- `LUMATL_AUTH_SECRET` with at least 32 random characters
+- `LUMATL_MANIFEST_PUBLIC_KEY`
+- `LUMATL_LOADER_UPDATE_PUBLIC_KEY`
+- `LUMATL_BILLING_WEBHOOK_SECRET`
+- `LUMATL_ALLOWED_ORIGINS`
+- `LUMATL_S3_BUCKET` plus either `LUMATL_S3_KMS_KEY_ID` or `LUMATL_ARTIFACT_MASTER_KEY`
+- S3 credentials through the deployment secret manager, never through Git
+
+For the Windows launcher build, set `LUMATL_LOADER_UPDATE_PUBLIC_KEY_PEM` in the release runner. `apps/desktop-loader/src-tauri/build.rs` rejects a release build when this value is absent.
+
+Private signing keys, KMS credentials, database passwords, and artifact master keys must remain outside the repository.
+
+## Database deployment
+
+1. Provision PostgreSQL with encrypted storage, automated backups, point-in-time recovery, and restricted network access.
+2. Set `DATABASE_URL` and production secrets.
+3. Run the API once. Startup applies ordered migrations and validates migration checksums.
+4. Create the first administrator:
+
+```powershell
+$env:DATABASE_URL = "postgres://..."
+$env:LUMATL_BOOTSTRAP_EMAIL = "admin@example.com"
+$env:LUMATL_BOOTSTRAP_PASSWORD = "<temporary-password>"
+pnpm --filter @lumatl/api-server db:bootstrap
+```
+
+5. Remove the bootstrap password from the deployment environment after the command completes.
+6. Confirm:
+
+```powershell
+Invoke-RestMethod https://api.example.com/health
+Invoke-RestMethod https://api.example.com/ready
+```
+
+`/health` is liveness. `/ready` is the deployment readiness probe and checks PostgreSQL when persistence is enabled.
+
+## Catalog and title onboarding
+
+For each title:
+
+1. Register the engine and adapter already shipped in the launcher.
+2. Create the game and categories in the admin panel.
+3. Configure title identity rules:
+   - at least one expected Windows executable name;
+   - at least one required title marker file;
+   - paths must be relative and cannot contain `..`.
+4. Publish the title only after identity rules are valid.
+5. Add approved official/developer/publisher sources.
+6. Assign role-specific scopes to partners:
+   - `publisher` for release operations;
+   - `translator` for translation/support work;
+   - `reviewer` for review work.
+
+Scopes are intentionally role-specific. A translator scope does not grant publisher approval or publication rights.
+
+## Translation release flow
+
+1. Build an encrypted artifact with `tools/package-builder`.
+2. Sign the manifest with the release signing key.
+3. Create a release for the exact original game version or approved fingerprint.
+4. Upload manifest, ciphertext, and the per-release data key through the admin panel.
+5. Verify the artifact authentication and signature response.
+6. Submit for review.
+7. Have an independent admin approve it.
+8. Publish only after the approval request is approved.
+
+The launcher chooses the newest published release for the verified exact game version. It never selects a nearby version and never exposes a translation picker.
+
+## Backup and restore
+
+PostgreSQL:
+
+```powershell
+pg_dump --format=custom --file=lumatl-$(Get-Date -Format yyyyMMdd-HHmmss).dump $env:DATABASE_URL
+pg_restore --list .\lumatl-<timestamp>.dump
+```
+
+Test restores into an isolated database regularly. A restore is not considered verified until:
+
+1. migrations/checksums pass;
+2. `/ready` returns database ready;
+3. a test account can log in and refresh;
+4. catalog/release selection returns an exact-version result;
+5. a provider-grant can be claimed once and replay is rejected.
+
+Artifact storage:
+
+- enable bucket versioning;
+- enable server-side encryption (`AES256` or `aws:kms`);
+- enable access logging and restricted bucket policy;
+- back up the metadata/database and object versions together;
+- do not delete archived artifacts as part of routine retention.
+
+## KMS rotation
+
+1. Create the target KMS key and grant the API only `Encrypt`/`Decrypt` access required for the artifact bucket.
+2. Use the super-admin rewrap operation per package:
+
+```text
+POST /admin/artifacts/:packageId/rewrap
+{ "kms_key_id": "new-key-id" }
+```
+
+3. Verify the artifact ciphertext hash is unchanged after rewrap.
+4. Keep the previous key available until every object has been rewrapped and restored successfully.
+5. Record the rotation in the audit log and then disable the old key according to the retention policy.
+
+## Launcher release
+
+Before publishing a launcher installer:
+
+1. Build on a trusted Windows runner with `LUMATL_LOADER_UPDATE_PUBLIC_KEY_PEM`.
+2. Authenticode-sign MSI/EXE artifacts.
+3. Calculate SHA-256 for the exact installer bytes.
+4. Sign the update manifest with the matching private key.
+5. Publish the manifest and installer over HTTPS.
+6. Verify the native host rejects:
+   - a changed manifest;
+   - a changed download URL;
+   - a wrong SHA-256;
+   - an HTTP URL in release mode;
+   - an installer older than the installed launcher.
+7. Install the update on a clean Windows VM before release.
+
+The launcher never trusts the React layer for update security. Native code verifies the manifest and downloaded installer before starting it.
+
+## Staging smoke checklist
+
+Run in a staging environment with real PostgreSQL and S3-compatible storage:
+
+- apply migrations from an empty database;
+- restart API and confirm migration checksum idempotency;
+- create super-admin and partner accounts;
+- assign separate publisher/translator/reviewer scopes;
+- upload an exact-version `2.1.2` artifact and an exact-version `3` artifact;
+- verify version `2` returns `translation_unavailable`;
+- verify version `3` returns the newest published `3` release;
+- archive a release and confirm it remains in the archive;
+- confirm publisher cannot approve or purge;
+- submit a bug report and verify title-scoped notifications;
+- exercise all four chat ACLs;
+- launch the Ren'Py fixture on Windows;
+- confirm bootstrap cleanup, heartbeat lease failure handling, provider shutdown, and plaintext zeroization path;
+- replay provider-grant and confirm rejection;
+- stop/restart API during an active session and confirm journal/housekeeping behavior;
+- restore the database and artifact object version, then repeat login and launch checks.
+
+The repository test suite does not replace this live staging checklist. The current development environment may not contain Docker, `psql`, or a running PostgreSQL/S3 service.
+

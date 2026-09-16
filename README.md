@@ -103,3 +103,5 @@ pnpm --filter @lumatl/desktop-loader tauri:build
 ```
 
 The private signing key must remain outside the repository and be controlled by the release pipeline.
+
+Operational deployment, backup/restore, KMS rotation, signed launcher release, and staging smoke procedures are documented in [`docs/operations/production-runbook.md`](docs/operations/production-runbook.md). The Windows CI quality gate is defined in [`.github/workflows/quality.yml`](.github/workflows/quality.yml).
