@@ -1,4 +1,10 @@
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
+use std::io::Write;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 #[derive(Clone, Deserialize)]
 pub struct ProviderArtifact {
@@ -16,10 +22,34 @@ pub struct ProviderPayload {
     pub size: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct ProviderHandle {
     pub pipe_name: String,
     pub protocol: u8,
+    #[serde(skip)]
+    stop_signal: Arc<AtomicBool>,
+}
+
+impl ProviderHandle {
+    pub fn stop(&self) {
+        self.stop_signal.store(true, Ordering::Release);
+        #[cfg(windows)]
+        {
+            // Connect once to wake a blocking ConnectNamedPipe/read call. An
+            // intentionally unauthenticated frame makes the provider leave
+            // the client loop immediately; the thread then zeroizes secrets.
+            if let Ok(mut pipe) = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&self.pipe_name)
+            {
+                let _ = pipe.write_all(
+                    br#"{"protocol":1,"type":"shutdown","session_token":""}
+"#,
+                );
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -83,6 +113,10 @@ mod windows_provider {
     use std::iter::once;
     use std::os::windows::ffi::OsStrExt;
     use std::ptr::null_mut;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
     use std::thread;
     use windows_sys::Win32::Foundation::{
         CloseHandle, GetLastError, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
@@ -269,6 +303,7 @@ mod windows_provider {
     pub fn start(
         session_token: String,
         artifact: ProviderArtifact,
+        stop_signal: Arc<AtomicBool>,
     ) -> Result<ProviderHandle, String> {
         if session_token.trim().is_empty() {
             return Err("session token is required".to_string());
@@ -276,10 +311,14 @@ mod windows_provider {
         let translations = decrypt_artifact(artifact)?;
         let pipe_name = format!(r"\\.\pipe\lumatl-{}", uuid_seed(&session_token));
         let thread_pipe_name = pipe_name.clone();
+        let thread_stop_signal = stop_signal.clone();
         thread::spawn(move || {
             let mut session_token = session_token;
             let mut translations = translations;
             loop {
+                if thread_stop_signal.load(Ordering::Acquire) {
+                    break;
+                }
                 let name = wide(&thread_pipe_name);
                 let handle = unsafe {
                     CreateNamedPipeW(
@@ -309,7 +348,7 @@ mod windows_provider {
                         DisconnectNamedPipe(handle);
                         CloseHandle(handle);
                     }
-                    if should_stop {
+                    if should_stop || thread_stop_signal.load(Ordering::Acquire) {
                         break;
                     }
                 } else {
@@ -324,6 +363,7 @@ mod windows_provider {
         Ok(ProviderHandle {
             pipe_name,
             protocol: 1,
+            stop_signal,
         })
     }
 
@@ -345,15 +385,18 @@ mod windows_provider {
 #[cfg(not(windows))]
 mod windows_provider {
     use super::{ProviderArtifact, ProviderHandle};
+    use std::sync::{atomic::AtomicBool, Arc};
 
     pub fn start(
         _session_token: String,
         _artifact: ProviderArtifact,
+        _stop_signal: Arc<AtomicBool>,
     ) -> Result<ProviderHandle, String> {
         Err("named pipe provider is supported by the Windows desktop build".to_string())
     }
 }
 
 pub fn start(session_token: String, artifact: ProviderArtifact) -> Result<ProviderHandle, String> {
-    windows_provider::start(session_token, artifact)
+    let stop_signal = Arc::new(AtomicBool::new(false));
+    windows_provider::start(session_token, artifact, stop_signal)
 }

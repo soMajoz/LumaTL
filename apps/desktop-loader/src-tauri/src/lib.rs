@@ -356,6 +356,7 @@ fn canonicalize_launch_target(
 fn launch_game_internal(
     game_path: String,
     executable: String,
+    provider: provider::ProviderHandle,
     pipe_name: String,
     session_token: String,
     expected_version: String,
@@ -406,6 +407,7 @@ fn launch_game_internal(
     let process_id = child.id();
     let cleanup_bootstrap = bootstrap.clone();
     let cleanup_cache = bootstrap_cache.clone();
+    let cleanup_provider = provider.clone();
     thread::spawn(move || {
         provider::post_launch_event(
             &api_base_url,
@@ -447,6 +449,7 @@ fn launch_game_internal(
         }
         let _ = fs::remove_file(cleanup_bootstrap);
         let _ = fs::remove_file(cleanup_cache);
+        cleanup_provider.stop();
         if !failed_lease {
             provider::post_launch_event(
                 &api_base_url,
@@ -490,10 +493,13 @@ fn launch_translated_game(
         &launch_session_id,
         "provider_started",
     );
+    let provider_pipe_name = provider.pipe_name.clone();
+    let provider_for_launch = provider.clone();
     match launch_game_internal(
         game_path,
         executable,
-        provider.pipe_name,
+        provider_for_launch,
+        provider_pipe_name,
         grant.provider_session_token,
         game_version,
         fingerprint,
@@ -503,6 +509,9 @@ fn launch_translated_game(
     ) {
         Ok(handle) => Ok(handle),
         Err(error) => {
+            // The game never started, so the watcher cannot perform cleanup.
+            // Stop the provider here to release the decrypted translation map.
+            provider.stop();
             provider::post_launch_event(&api_base_url, &access_token, &launch_session_id, "failed");
             Err(error)
         }
