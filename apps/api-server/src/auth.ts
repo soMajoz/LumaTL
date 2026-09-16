@@ -13,6 +13,7 @@ import type {
   SubscriptionStatus,
   SubscriptionTier,
   SystemRole,
+  SubscriptionEvent,
 } from "@lumatl/shared-types";
 
 export type AuthUserRecord = AuthenticatedUser & {
@@ -25,6 +26,7 @@ export type AuthStore = {
   refreshTokens: Map<string, { user_id: string; device_id: string; expires_at: number }>;
   launchSessions: Map<string, LaunchSession>;
   providerTokenHashes: Map<string, string>;
+  processedSubscriptionEvents: Set<string>;
 };
 
 export type AccessTokenClaims = {
@@ -167,7 +169,21 @@ export function createAuthStore(): AuthStore {
     refreshTokens: new Map(),
     launchSessions: new Map(),
     providerTokenHashes: new Map(),
+    processedSubscriptionEvents: new Set(),
   };
+}
+
+export function applySubscriptionEvent(store: AuthStore, event: SubscriptionEvent): boolean {
+  if (store.processedSubscriptionEvents.has(event.event_id)) return false;
+  const user = store.users.get(event.user_id);
+  if (!user) return false;
+  store.processedSubscriptionEvents.add(event.event_id);
+  store.users.set(user.id, {
+    ...user,
+    subscription_tier: event.tier,
+    subscription_status: event.status,
+  });
+  return true;
 }
 
 export function publicUser(user: AuthUserRecord): AuthenticatedUser {

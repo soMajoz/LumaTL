@@ -1,6 +1,6 @@
 import type { AuthStore } from "../auth.js";
 import { hashOpaqueToken, type AuthUserRecord } from "../auth.js";
-import type { DeviceRecord, LaunchSession, SubscriptionStatus, SubscriptionTier, SystemRole } from "@lumatl/shared-types";
+import type { DeviceRecord, LaunchSession, SubscriptionEvent, SubscriptionStatus, SubscriptionTier, SystemRole } from "@lumatl/shared-types";
 
 export type AuthRepositoryClient = {
   query(text: string, values?: readonly unknown[]): Promise<{ rows: readonly Record<string, unknown>[] }>;
@@ -181,6 +181,26 @@ export async function setTitleScope(client: AuthRepositoryClient, userId: string
       [userId, gameId, enabled ? "active" : "revoked"],
     );
   }
+}
+
+export async function persistSubscriptionEvent(client: AuthRepositoryClient, event: SubscriptionEvent): Promise<boolean> {
+  const inserted = await client.query(
+    `INSERT INTO subscription_events (event_id, provider, user_id, tier, status, provider_reference, ends_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     ON CONFLICT (event_id) DO NOTHING
+     RETURNING event_id`,
+    [event.event_id, event.provider, event.user_id, event.tier, event.status, event.provider_reference ?? null, event.ends_at ?? null],
+  );
+  if (inserted.rows.length === 0) return false;
+  await client.query(
+    `INSERT INTO subscriptions (id, user_id, tier, status, provider, provider_reference, starts_at, ends_at)
+     VALUES ($1, $2, $3, $4, $5, $6, NOW(), $7)
+     ON CONFLICT (id) DO UPDATE
+       SET tier = EXCLUDED.tier, status = EXCLUDED.status, provider = EXCLUDED.provider,
+           provider_reference = EXCLUDED.provider_reference, ends_at = EXCLUDED.ends_at, updated_at = NOW()`,
+    [`subscription-event-${event.event_id}`, event.user_id, event.tier, event.status, event.provider, event.provider_reference ?? null, event.ends_at ?? null],
+  );
+  return true;
 }
 
 export async function claimLaunchArtifact(client: AuthRepositoryClient, sessionId: string, issuedAt: string): Promise<boolean> {

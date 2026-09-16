@@ -4,6 +4,16 @@ export type SubscriptionTier = (typeof subscriptionTiers)[number];
 export const subscriptionStatuses = ["active", "past_due", "paused", "cancelled"] as const;
 export type SubscriptionStatus = (typeof subscriptionStatuses)[number];
 
+export type SubscriptionEvent = {
+  event_id: string;
+  provider: string;
+  user_id: string;
+  tier: SubscriptionTier;
+  status: SubscriptionStatus;
+  provider_reference?: string;
+  ends_at?: string;
+};
+
 export const deviceStatuses = ["active", "revoked"] as const;
 export type DeviceStatus = (typeof deviceStatuses)[number];
 

@@ -20,6 +20,7 @@ describe("release workflow migration", () => {
       { id: "006_staff_title_scopes", file: "migrations/006_staff_title_scopes.sql" },
       { id: "007_engine_adapters", file: "migrations/007_engine_adapters.sql" },
       { id: "008_installations_launch_journal", file: "migrations/008_installations_launch_journal.sql" },
+      { id: "009_subscription_events", file: "migrations/009_subscription_events.sql" },
     ]);
   });
 
@@ -101,5 +102,10 @@ describe("release workflow migration", () => {
     expect(sql).toContain("installation_id");
     expect(sql).toContain("game_started");
     expect(sql).toContain("ON DELETE RESTRICT");
+  });
+
+  it("deduplicates billing webhook events", () => {
+    expect(readMigration("009_subscription_events.sql")).toContain("CREATE TABLE IF NOT EXISTS subscription_events");
+    expect(readMigration("009_subscription_events.sql")).toContain("event_id TEXT PRIMARY KEY");
   });
 });

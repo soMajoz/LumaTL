@@ -1,9 +1,10 @@
 import Fastify from "fastify";
 import cors from "@fastify/cors";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { demoTranslationReleases, resolveGameRelease, resolveGameReleaseFromReleases } from "./domain.js";
 import {
   authenticateAccessToken,
+  applySubscriptionEvent,
   closeLaunchSession,
   createAuthStore,
   createLaunchSession,
@@ -35,13 +36,14 @@ import {
   type ReleaseWorkflowActor,
   type ReleaseCompatibility,
   type SystemRole,
+  type SubscriptionEvent,
   type TranslationRelease,
   type TranslationReleaseArchive,
 } from "@lumatl/shared-types";
 import { createPostgresPool } from "./db/client.js";
 import { apiMigrations } from "./db/migrations.js";
 import { applyMigrations } from "./db/runner.js";
-import { claimLaunchArtifact, insertLaunchSession, insertRefreshToken, loadAuthStore, setTitleScope, setUserRole, updateLaunchSession, updateProviderTokenHash, upsertDevice } from "./db/auth-repository.js";
+import { claimLaunchArtifact, insertLaunchSession, insertRefreshToken, loadAuthStore, persistSubscriptionEvent, setTitleScope, setUserRole, updateLaunchSession, updateProviderTokenHash, upsertDevice } from "./db/auth-repository.js";
 import { insertAuditEvent } from "./db/audit-repository.js";
 import { insertLaunchJournal, loadInstallations, upsertInstallation } from "./db/installation-repository.js";
 import { insertBugReport, insertChatMessage, insertChatThread, insertNotification, insertSource, loadSupportStore, updateSourceStatus } from "./db/support-repository.js";
@@ -59,6 +61,7 @@ import {
   updateReleaseStatus,
 } from "./db/release-repository.js";
 import { createProviderArtifact, createTranslationArtifactRepository, seedDemoArtifacts, validateUploadedArtifact, type TranslationArtifactRepository } from "./translation-artifacts.js";
+import { createS3ArtifactRepositoryFromEnv } from "./s3-artifact-repository.js";
 import { validateManifest } from "@lumatl/shared-types";
 import { verifyManifestSignature } from "../../../tools/package-builder/src/index.js";
 import { engineAdapters, findEngineAdapter } from "./adapters.js";
@@ -73,10 +76,18 @@ const approvalStore = new Map<string, ReleaseApprovalRequest>();
 const archiveStore = new Map<string, TranslationReleaseArchive>();
 const providerArtifactIssued = new Set<string>();
 const installationStore = new Map<string, import("@lumatl/shared-types").GameInstallation>();
-const artifactRepository: TranslationArtifactRepository = createTranslationArtifactRepository();
+const artifactRepository: TranslationArtifactRepository = createS3ArtifactRepositoryFromEnv() ?? createTranslationArtifactRepository();
 const authSecret = process.env.LUMATL_AUTH_SECRET ?? "lumatl-development-secret-change-me";
 const persistencePool = process.env.DATABASE_URL && process.env.NODE_ENV !== "test" ? createPostgresPool() : null;
-if (process.env.NODE_ENV !== "production") await seedDemoArtifacts(artifactRepository);
+if (
+  process.env.NODE_ENV === "test"
+  || (
+    process.env.NODE_ENV !== "production"
+    && !process.env.DATABASE_URL
+    && !process.env.LUMATL_S3_BUCKET
+    && !process.env.LUMATL_ARTIFACT_MASTER_KEY
+  )
+) await seedDemoArtifacts(artifactRepository);
 if (persistencePool) await applyMigrations(persistencePool, apiMigrations);
 if (persistencePool) {
   await loadAuthStore(persistencePool, authStore);
@@ -193,6 +204,38 @@ app.post("/auth/refresh", async (request, reply) => {
   const accessToken = refreshAccessToken(authStore, refreshToken, authSecret);
   if (!accessToken) return reply.code(401).send({ error: "invalid_refresh_token" });
   return { access_token: accessToken, expires_in: 15 * 60 };
+});
+app.post("/billing/webhooks/:provider", async (request, reply) => {
+  const provider = (request.params as { provider: string }).provider;
+  const body = (request.body ?? {}) as Partial<SubscriptionEvent>;
+  if (body.provider !== provider || !body.event_id || !body.user_id || !body.tier || !body.status) {
+    return reply.code(400).send({ error: "invalid_subscription_event" });
+  }
+  const event: SubscriptionEvent = {
+    event_id: body.event_id,
+    provider,
+    user_id: body.user_id,
+    tier: body.tier,
+    status: body.status,
+    provider_reference: body.provider_reference,
+    ends_at: body.ends_at,
+  };
+  const secret = process.env.LUMATL_BILLING_WEBHOOK_SECRET;
+  const signature = request.headers["x-lumatl-signature"];
+  if (secret) {
+    if (typeof signature !== "string" || !signature.startsWith("sha256=")) return reply.code(401).send({ error: "webhook_signature_required" });
+    const expected = createHmac("sha256", secret).update(JSON.stringify(request.body ?? {})).digest("hex");
+    const actual = signature.slice("sha256=".length);
+    if (expected.length !== actual.length || !timingSafeEqual(Buffer.from(expected), Buffer.from(actual))) return reply.code(401).send({ error: "webhook_signature_invalid" });
+  } else if (process.env.NODE_ENV === "production") {
+    return reply.code(503).send({ error: "billing_webhook_secret_unavailable" });
+  }
+  if (!authStore.users.has(event.user_id)) return reply.code(404).send({ error: "billing_user_not_found" });
+  const applied = persistencePool
+    ? await persistSubscriptionEvent(persistencePool, event)
+    : applySubscriptionEvent(authStore, event);
+  if (persistencePool && applied) applySubscriptionEvent(authStore, event);
+  return { ok: true, duplicate: !applied };
 });
 app.get("/me", async (request, reply) => {
   const auth = authenticatedRequest(request);
@@ -743,12 +786,12 @@ app.post("/launch-sessions", async (request, reply) => {
     release_id: selection.release.id,
     installation_id: installation?.id,
   });
-  await recordLaunchJournal(grant.session.id, auth.user.id, "session_created", { game_id: body.game_id, game_version: body.game_version });
   if (persistencePool) {
     const providerTokenHash = authStore.providerTokenHashes.get(grant.session.id);
     if (!providerTokenHash) return reply.code(500).send({ error: "launch_session_persistence_failed" });
     await insertLaunchSession(persistencePool, grant.session, providerTokenHash);
   }
+  await recordLaunchJournal(grant.session.id, auth.user.id, "session_created", { game_id: body.game_id, game_version: body.game_version });
   await recordLaunchJournal(grant.session.id, auth.user.id, "entitlement_verified", { release_id: selection.release.id });
   return reply.code(201).send({
     session: grant.session,
