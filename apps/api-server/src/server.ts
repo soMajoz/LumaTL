@@ -99,6 +99,7 @@ if (persistencePool) {
   for (const approvalRequest of await loadApprovalRequests(persistencePool)) approvalStore.set(approvalRequest.id, approvalRequest);
   for (const archive of await loadReleaseArchives(persistencePool)) archiveStore.set(archive.id, archive);
 }
+let subscriptionReconcileTimer: NodeJS.Timeout | undefined;
 
 function bearerToken(request: { headers: Record<string, string | string[] | undefined> }): string | null {
   const header = request.headers.authorization;
@@ -156,7 +157,7 @@ async function resolveReleaseForRequest(gameId: string, gameVersion: string, fin
   return resolveGameRelease(gameId, gameVersion, fingerprint, tier);
 }
 
-async function recordAudit(actorId: string, eventType: string, targetType: string, targetId: string, details: Record<string, unknown>): Promise<void> {
+async function recordAudit(actorId: string | null, eventType: string, targetType: string, targetId: string, details: Record<string, unknown>): Promise<void> {
   if (!persistencePool) return;
   await insertAuditEvent(persistencePool, {
     id: `audit-${randomUUID()}`,
@@ -178,6 +179,19 @@ async function recordLaunchJournal(sessionId: string, userId: string, stage: imp
     details,
     created_at: new Date().toISOString(),
   });
+}
+
+async function reconcileSubscriptionAccess(): Promise<string[]> {
+  const now = new Date().toISOString();
+  const expiredUserIds = persistencePool
+    ? await expireSubscriptionsInDatabase(persistencePool, now)
+    : expireSubscriptionsInMemory(authStore, Date.parse(now));
+  for (const userId of expiredUserIds) {
+    const user = authStore.users.get(userId);
+    if (user) authStore.users.set(userId, { ...user, subscription_status: "cancelled" });
+    await recordAudit(null, "subscription_expired", "user", userId, { reconciled_at: now });
+  }
+  return expiredUserIds;
 }
 
 app.get("/health", async () => ({ ok: true, service: "lumatl-api" }));
@@ -261,11 +275,8 @@ app.post("/admin/subscriptions/reconcile", async (request, reply) => {
   const auth = authenticatedRequest(request);
   if (!auth) return reply.code(401).send({ error: "authentication_required" });
   if (!auth.user.roles.some((role) => role === "admin" || role === "super_admin")) return reply.code(403).send({ error: "admin_role_required" });
-  const now = new Date().toISOString();
-  const expiredUserIds = persistencePool
-    ? await expireSubscriptionsInDatabase(persistencePool, now)
-    : expireSubscriptionsInMemory(authStore, Date.parse(now));
-  for (const userId of expiredUserIds) await recordAudit(auth.user.id, "subscription_expired", "user", userId, { reconciled_at: now });
+  const expiredUserIds = await reconcileSubscriptionAccess();
+  for (const userId of expiredUserIds) await recordAudit(auth.user.id, "subscription_expired", "user", userId, { reconciled_by: auth.user.id });
   return { expired_user_ids: expiredUserIds };
 });
 app.post("/admin/artifacts/:packageId/rewrap", async (request, reply) => {
@@ -910,6 +921,17 @@ app.post("/launch-sessions/:id/close", async (request, reply) => {
 if (persistencePool) {
   app.addHook("onClose", async () => {
     await persistencePool.end();
+  });
+}
+
+if (process.env.NODE_ENV !== "test") {
+  const intervalMs = Number(process.env.LUMATL_SUBSCRIPTION_RECONCILE_INTERVAL_MS ?? 15 * 60 * 1000);
+  subscriptionReconcileTimer = setInterval(() => {
+    void reconcileSubscriptionAccess().catch((error) => app.log.error({ error }, "subscription reconciliation failed"));
+  }, intervalMs);
+  subscriptionReconcileTimer.unref?.();
+  app.addHook("onClose", async () => {
+    if (subscriptionReconcileTimer) clearInterval(subscriptionReconcileTimer);
   });
 }
 

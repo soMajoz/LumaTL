@@ -4,7 +4,7 @@ export type AuditRepositoryClient = {
 
 export type AuditEventInput = {
   id: string;
-  actor_id: string;
+  actor_id?: string | null;
   event_type: string;
   target_type: string;
   target_id: string;
@@ -15,6 +15,6 @@ export async function insertAuditEvent(client: AuditRepositoryClient, event: Aud
   await client.query(
     `INSERT INTO audit_events (id, actor_id, event_type, target_type, target_id, details)
      VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
-    [event.id, event.actor_id, event.event_type, event.target_type, event.target_id, JSON.stringify(event.details)],
+    [event.id, event.actor_id ?? null, event.event_type, event.target_type, event.target_id, JSON.stringify(event.details)],
   );
 }
