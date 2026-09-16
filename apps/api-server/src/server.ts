@@ -19,7 +19,7 @@ import {
   revokeRefreshToken,
   rotateProviderSessionToken,
 } from "./auth.js";
-import { addBugReport, addNotifications, addSource, createSupportStore, setSourceStatus, validateSourceUrl } from "./support.js";
+import { addNotifications, createBugReport, createSource, createSupportStore, setSourceStatus, validateSourceUrl } from "./support.js";
 import {
   authorizeReleaseAction,
   canDecideApprovalRequest,
@@ -53,8 +53,8 @@ import { claimLaunchArtifact, cleanupAuthState, expireLaunchSessions as expireLa
 import { cleanupRateLimitWindows, consumePersistentRateLimit } from "./db/rate-limit-repository.js";
 import { insertAuditEvent } from "./db/audit-repository.js";
 import { insertLaunchJournal, loadInstallations, upsertInstallation } from "./db/installation-repository.js";
-import { insertBugReport, insertChatMessage, insertChatThread, insertNotificationOutbox, insertSource, loadSupportStore, processNotificationOutbox, updateSourceStatus } from "./db/support-repository.js";
-import { assignGameCategory, catalogForTierFromStore, createCatalogStore, insertCategory, insertGame, loadCatalogStore, updateGameStatus } from "./db/catalog-repository.js";
+import { insertBugReportWithNotifications, insertChatMessage, insertChatThread, insertSource, loadSupportStore, processNotificationOutbox, updateSourceStatus } from "./db/support-repository.js";
+import { catalogForTierFromStore, createCatalogStore, insertCategory, insertGameWithCategories, loadCatalogStore, updateGameStatus } from "./db/catalog-repository.js";
 import {
   insertApprovalRequest,
   insertRelease,
@@ -236,8 +236,8 @@ function releaseStatusCode(code: string): number {
 async function setReleaseStatus(release: TranslationRelease, status: TranslationRelease["status"]): Promise<TranslationRelease> {
   const updated = { ...release, status };
   if (status === "published" && !updated.published_at) updated.published_at = new Date().toISOString();
-  releaseStore.set(release.id, updated);
   if (persistencePool) await updateReleaseStatus(persistencePool, updated);
+  releaseStore.set(release.id, updated);
   return updated;
 }
 
@@ -251,8 +251,8 @@ async function createApprovalRequest(release: TranslationRelease, kind: Approval
     status: "pending",
     created_at: new Date().toISOString(),
   };
-  approvalStore.set(request.id, request);
   if (persistencePool) await insertApprovalRequest(persistencePool, request);
+  approvalStore.set(request.id, request);
   return request;
 }
 
@@ -608,8 +608,7 @@ app.post("/admin/games", async (request, reply) => {
   if (categoryIds.some((categoryId) => !catalogStore.categories.has(categoryId))) return reply.code(400).send({ error: "unknown_category" });
   const game: GameSummary = { id, slug, title, engine: adapter.engine, adapter_id: adapter.adapter_id, identity_rules: body.identity_rules ?? {}, genres: categoryIds.map((categoryId) => catalogStore.categories.get(categoryId)!.name), cover_url: body.cover_url?.trim() ?? "", subscription_tier: body.subscription_tier as GameSummary["subscription_tier"], status: "draft", translation_version: body.translation_version?.trim() || "0.0.0" };
   if (persistencePool) {
-    await insertGame(persistencePool, game);
-    for (const categoryId of categoryIds) await assignGameCategory(persistencePool, game.id, categoryId);
+    await insertGameWithCategories(persistencePool, game, categoryIds);
   }
   catalogStore.games.set(game.id, game);
   catalogStore.gameCategories.set(game.id, [...categoryIds]);
@@ -633,11 +632,12 @@ app.get("/games/:id/translation", async (request, reply) => {
   const { version, fingerprint } = request.query as { version?: string; fingerprint?: string };
   if (!version?.trim()) return reply.code(400).send({ error: "game version is required" });
   if (!catalogStore.games.has(id)) return reply.code(404).send({ error: "game not found" });
+  const auth = authenticatedRequest(request);
 
   return {
     game_id: id,
     game_version: version,
-    selection: await resolveReleaseForRequest(id, version, fingerprint, "vip"),
+    selection: await resolveReleaseForRequest(id, version, fingerprint, auth?.user.subscription_tier ?? "vip"),
   };
 });
 app.get("/releases", async (request, reply) => {
@@ -678,8 +678,8 @@ app.post("/games/:id/releases", async (request, reply) => {
     release_sequence: releaseSequence,
     created_by: auth.user.id,
   };
-  releaseStore.set(release.id, release);
   if (persistencePool) await insertRelease(persistencePool, release);
+  releaseStore.set(release.id, release);
   await recordAudit(auth.user.id, "release_uploaded", "translation_release", release.id, { game_id: gameId, package_id: release.package_id });
   return reply.code(201).send({ release });
 });
@@ -747,8 +747,8 @@ app.post("/releases/:id/actions", async (request, reply) => {
       reason: (request.body as { reason?: string } | undefined)?.reason,
       archived_at: new Date().toISOString(),
     };
-    archiveStore.set(archive.id, archive);
     if (persistencePool) await insertReleaseArchive(persistencePool, archive);
+    archiveStore.set(archive.id, archive);
   }
   const updatedRelease = await setReleaseStatus(release, decision.next_status);
   await recordAudit(auth.user.id, "release_state_changed", "translation_release", release.id, { action, status: updatedRelease.status });
@@ -795,16 +795,16 @@ app.post("/approval-requests/:id/decide", async (request, reply) => {
   if (!release) return reply.code(404).send({ error: "release_not_found" });
   if (decision === "reject") {
     const updatedRequest = { ...approvalRequest, status: "rejected" as const, decided_by: actor.user_id, decision_reason: (request.body as { reason?: string })?.reason, decided_at: new Date().toISOString() };
-    approvalStore.set(updatedRequest.id, updatedRequest);
     if (persistencePool) await updateApprovalRequest(persistencePool, updatedRequest);
+    approvalStore.set(updatedRequest.id, updatedRequest);
     await recordAudit(actor.user_id, "approval_rejected", "approval_request", updatedRequest.id, { release_id: release.id, reason: updatedRequest.decision_reason ?? null });
     return { approval_request: updatedRequest, release };
   }
   const transition = authorizeReleaseAction({ action: approvalRequest.kind, release, actor });
   if (!transition.ok || "requires_approval" in transition) return reply.code(409).send({ error: transition.ok ? "invalid_state_transition" : transition.code });
   const updatedRequest = { ...approvalRequest, status: "approved" as const, decided_by: actor.user_id, decision_reason: (request.body as { reason?: string })?.reason, decided_at: new Date().toISOString() };
-  approvalStore.set(updatedRequest.id, updatedRequest);
   if (persistencePool) await updateApprovalRequest(persistencePool, updatedRequest);
+  approvalStore.set(updatedRequest.id, updatedRequest);
   if (transition.next_status === "archived" && ![...archiveStore.values()].some((archive) => archive.release_id === release.id)) {
     const archive: TranslationReleaseArchive = {
       id: `archive-${randomUUID()}`,
@@ -814,8 +814,8 @@ app.post("/approval-requests/:id/decide", async (request, reply) => {
       reason: updatedRequest.decision_reason,
       archived_at: new Date().toISOString(),
     };
-    archiveStore.set(archive.id, archive);
     if (persistencePool) await insertReleaseArchive(persistencePool, archive);
+    archiveStore.set(archive.id, archive);
   }
   const updatedRelease = await setReleaseStatus(release, transition.next_status);
   await recordAudit(actor.user_id, "approval_approved", "approval_request", updatedRequest.id, { release_id: release.id, status: updatedRelease.status });
@@ -841,7 +841,7 @@ app.post("/games/:id/sources", async (request, reply) => {
     return reply.code(400).send({ error: "type, display_name and url are required" });
   }
   if (!validateSourceUrl(body.url)) return reply.code(400).send({ error: "source_url_must_be_https" });
-  const source = addSource(supportStore, {
+  const source = createSource({
     game_id: gameId,
     type: body.type as (typeof gameSourceTypes)[number],
     display_name: body.display_name,
@@ -851,6 +851,7 @@ app.post("/games/:id/sources", async (request, reply) => {
     status: isAdmin ? "approved" : "pending",
   });
   if (persistencePool) await insertSource(persistencePool, source);
+  supportStore.sources.set(source.id, source);
   return reply.code(201).send({ source });
 });
 app.patch("/sources/:id/status", async (request, reply) => {
@@ -886,7 +887,7 @@ app.post("/bug-reports", async (request, reply) => {
   if (!findEngineAdapter(game.engine, game.adapter_id)) return reply.code(409).send({ error: "engine_adapter_unavailable" });
   const selection = await resolveReleaseForRequest(body.game_id, body.game_version, undefined, auth.user.subscription_tier);
   if (body.release_id && (!selection || selection.release?.id !== body.release_id)) return reply.code(400).send({ error: "release_version_mismatch" });
-  const report = addBugReport(supportStore, {
+  const report = createBugReport({
     game_id: body.game_id,
     game_version: body.game_version,
     release_id: body.release_id,
@@ -899,12 +900,12 @@ app.post("/bug-reports", async (request, reply) => {
     diagnostic_consent: body.diagnostic_consent === true,
   });
   const notifications = routeBugReportNotifications(report, staffAssignments());
-  addNotifications(supportStore, notifications);
   if (persistencePool) {
-    await insertBugReport(persistencePool, report);
-    for (const notification of notifications) await insertNotificationOutbox(persistencePool, notification);
+    await insertBugReportWithNotifications(persistencePool, report, notifications);
     await processNotificationOutbox(persistencePool);
   }
+  supportStore.bugReports.set(report.id, report);
+  addNotifications(supportStore, notifications);
   return reply.code(201).send({ report, notifications_created: notifications.length });
 });
 app.get("/notifications", async (request, reply) => {

@@ -53,7 +53,16 @@ export function addSource(
   input: { game_id: string; type: GameSourceType; display_name: string; url: string; description?: string; added_by: string; status: GameSourceStatus },
   now = Date.now(),
 ): GameSource {
-  const source: GameSource = {
+  const source = createSource(input, now);
+  store.sources.set(source.id, source);
+  return source;
+}
+
+export function createSource(
+  input: { game_id: string; type: GameSourceType; display_name: string; url: string; description?: string; added_by: string; status: GameSourceStatus },
+  now = Date.now(),
+): GameSource {
+  return {
     id: `source-${randomUUID()}`,
     game_id: input.game_id,
     type: input.type,
@@ -65,8 +74,6 @@ export function addSource(
     verified_at: input.status === "approved" ? new Date(now).toISOString() : undefined,
     created_at: new Date(now).toISOString(),
   };
-  store.sources.set(source.id, source);
-  return source;
 }
 
 export function setSourceStatus(store: SupportStore, sourceId: string, status: GameSourceStatus, now = Date.now()): GameSource | null {
@@ -86,14 +93,21 @@ export function addBugReport(
   input: Omit<BugReport, "id" | "status" | "created_at">,
   now = Date.now(),
 ): BugReport {
-  const report: BugReport = {
+  const report = createBugReport(input, now);
+  store.bugReports.set(report.id, report);
+  return report;
+}
+
+export function createBugReport(
+  input: Omit<BugReport, "id" | "status" | "created_at">,
+  now = Date.now(),
+): BugReport {
+  return {
     ...input,
     id: `bug-${randomUUID()}`,
     status: "new",
     created_at: new Date(now).toISOString(),
   };
-  store.bugReports.set(report.id, report);
-  return report;
 }
 
 export function addNotifications(store: SupportStore, notifications: readonly BugReportNotification[]): void {

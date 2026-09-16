@@ -1,13 +1,8 @@
 import type { BugReport, BugReportNotification, ChatMessage, ChatThread, GameSource } from "@lumatl/shared-types";
 import type { SupportStore } from "../support.js";
+import { withTransaction, type TransactionClient } from "./transaction.js";
 
-export type SupportRepositoryClient = {
-  query(text: string, values?: readonly unknown[]): Promise<{ rows: readonly Record<string, unknown>[] }>;
-  connect?: () => Promise<{
-    query(text: string, values?: readonly unknown[]): Promise<{ rows: readonly Record<string, unknown>[] }>;
-    release(): void;
-  }>;
-};
+export type SupportRepositoryClient = TransactionClient;
 
 function iso(value: unknown): string {
   return new Date(String(value)).toISOString();
@@ -102,6 +97,28 @@ export async function insertNotificationOutbox(client: SupportRepositoryClient, 
      ON CONFLICT (id) DO NOTHING`,
     [`notification-${notification.report_id}-${notification.user_id}`, notification.user_id, notification.kind, notification.game_id, notification.report_id, JSON.stringify({ report_id: notification.report_id })],
   );
+}
+
+export async function insertBugReportWithNotifications(
+  client: SupportRepositoryClient,
+  report: BugReport,
+  notifications: readonly BugReportNotification[],
+): Promise<void> {
+  await withTransaction(client, async (runner) => {
+    await runner.query(
+      `INSERT INTO bug_reports (id, game_id, game_version, release_id, reporter_user_id, status, title, description, original_text, translated_text, translation_key, diagnostic_consent, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+      [report.id, report.game_id, report.game_version, report.release_id ?? null, report.reporter_user_id, report.status, report.title, report.description, report.original_text ?? null, report.translated_text ?? null, report.translation_key ?? null, report.diagnostic_consent, report.created_at],
+    );
+    for (const notification of notifications) {
+      await runner.query(
+        `INSERT INTO notification_outbox (id, user_id, kind, game_id, bug_report_id, payload, status)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'pending')
+         ON CONFLICT (id) DO NOTHING`,
+        [`notification-${notification.report_id}-${notification.user_id}`, notification.user_id, notification.kind, notification.game_id, notification.report_id, JSON.stringify({ report_id: notification.report_id })],
+      );
+    }
+  });
 }
 
 export async function processNotificationOutbox(client: SupportRepositoryClient, limit = 50): Promise<number> {

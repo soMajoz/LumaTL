@@ -12,6 +12,7 @@ import type {
   GameSummary,
   LoaderUpdateManifest,
   LaunchSession,
+  ReleaseSelection,
   SubscriptionTier,
 } from "@lumatl/shared-types";
 
@@ -144,6 +145,15 @@ export async function createLaunchSession(input: { gameId: string; gameVersion: 
     method: "POST",
     headers: { authorization: `Bearer ${token}` },
     body: JSON.stringify({ game_id: input.gameId, game_version: input.gameVersion, fingerprint: input.fingerprint, device_id: deviceId, installation_id: input.installationId }),
+  });
+}
+
+export async function loadTranslationSelection(gameId: string, gameVersion: string, fingerprint?: string): Promise<{ game_id: string; game_version: string; selection: ReleaseSelection }> {
+  const token = localStorage.getItem("lumatl.access_token");
+  const query = new URLSearchParams({ version: gameVersion });
+  if (fingerprint) query.set("fingerprint", fingerprint);
+  return request(`/games/${encodeURIComponent(gameId)}/translation?${query.toString()}`, {
+    headers: token ? { authorization: `Bearer ${token}` } : {},
   });
 }
 

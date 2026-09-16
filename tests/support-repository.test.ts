@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createSupportStore } from "../apps/api-server/src/support";
-import { loadSupportStore, insertChatMessage, insertChatThread, insertNotification, insertNotificationOutbox, insertSource, processNotificationOutbox, type SupportRepositoryClient } from "../apps/api-server/src/db/support-repository";
+import { loadSupportStore, insertBugReportWithNotifications, insertChatMessage, insertChatThread, insertNotification, insertNotificationOutbox, insertSource, processNotificationOutbox, type SupportRepositoryClient } from "../apps/api-server/src/db/support-repository";
 
 describe("support repository", () => {
   it("hydrates support and chat state from normalized rows", async () => {
@@ -48,5 +48,34 @@ describe("support repository", () => {
     const processed = await processNotificationOutbox(client);
     expect(processed).toBe(1);
     expect(queries).toEqual(expect.arrayContaining([expect.stringContaining("INSERT INTO notification_outbox"), expect.stringContaining("FROM notification_outbox"), expect.stringContaining("INSERT INTO notifications"), expect.stringContaining("UPDATE notification_outbox")]));
+  });
+
+  it("writes a bug report and its notification outbox entries in one transaction", async () => {
+    const queries: string[] = [];
+    let failOnOutbox = false;
+    const client: SupportRepositoryClient = {
+      async query(text) {
+        queries.push(text);
+        if (failOnOutbox && text.includes("notification_outbox")) throw new Error("outbox failure");
+        return { rows: [] };
+      },
+    };
+    const report = {
+      id: "bug-transaction",
+      game_id: "game-1",
+      game_version: "3",
+      reporter_user_id: "user-1",
+      status: "new" as const,
+      title: "Missing",
+      description: "Line",
+      diagnostic_consent: false,
+      created_at: "2026-01-01T00:00:00Z",
+    };
+    await insertBugReportWithNotifications(client, report, [{ user_id: "translator-1", kind: "bug_report", game_id: "game-1", report_id: report.id }]);
+    expect(queries[0]).toBe("BEGIN");
+    expect(queries).toContain("COMMIT");
+    failOnOutbox = true;
+    await expect(insertBugReportWithNotifications(client, report, [{ user_id: "translator-1", kind: "bug_report", game_id: "game-1", report_id: report.id }])).rejects.toThrow("outbox failure");
+    expect(queries.at(-1)).toBe("ROLLBACK");
   });
 });

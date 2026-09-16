@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { normalizeGameVersion, type ProviderArtifactGrant, type TranslationPackageManifest, type TranslationPayload } from "@lumatl/shared-types";
 import { decryptPayload, encryptPayload, unwrapDataKey, wrapDataKey } from "../../../tools/package-builder/src/index.js";
@@ -70,7 +70,15 @@ class FileArtifactRepository implements TranslationArtifactRepository {
       ciphertext_base64: input.ciphertext.toString("base64url"),
       key_envelope: wrapDataKey(input.data_key, this.masterKey),
     };
-    await writeFile(this.path(input.package_id), JSON.stringify(persisted), "utf8");
+    const target = this.path(input.package_id);
+    const temporary = `${target}.${randomBytes(12).toString("hex")}.part`;
+    try {
+      await writeFile(temporary, JSON.stringify(persisted), "utf8");
+      await rename(temporary, target);
+    } catch (error) {
+      await unlink(temporary).catch(() => undefined);
+      throw error;
+    }
   }
 }
 
@@ -114,7 +122,8 @@ export function validateUploadedArtifact(input: {
   if (input.manifest.payload.size !== input.ciphertext.length) errors.push("artifact size does not match manifest");
   if (!input.manifest.payload.ciphertext_sha256) errors.push("artifact ciphertext hash is required");
   try {
-    decryptPayload(input.ciphertext, input.manifest.payload, input.dataKey);
+    const plaintext = decryptPayload(input.ciphertext, input.manifest.payload, input.dataKey);
+    plaintext.fill(0);
   } catch {
     errors.push("artifact authentication failed");
   }
@@ -129,13 +138,20 @@ export async function createProviderArtifact(
   if (!record) return null;
   const plaintext = decryptPayload(record.ciphertext, record.manifest.payload, record.data_key);
   const launchKey = randomBytes(32);
-  const encryptedForLaunch = encryptPayload(plaintext, launchKey);
-  const payload: TranslationPayload = encryptedForLaunch.payload;
-  return {
-    ciphertext_base64: encryptedForLaunch.ciphertext.toString("base64url"),
-    key_base64: launchKey.toString("base64url"),
-    payload,
-  };
+  try {
+    const encryptedForLaunch = encryptPayload(plaintext, launchKey);
+    const result = {
+      ciphertext_base64: encryptedForLaunch.ciphertext.toString("base64url"),
+      key_base64: launchKey.toString("base64url"),
+      payload: encryptedForLaunch.payload as TranslationPayload,
+    };
+    return result;
+  } finally {
+    plaintext.fill(0);
+    record.ciphertext.fill(0);
+    record.data_key.fill(0);
+    launchKey.fill(0);
+  }
 }
 
 const demoTranslationTables = new Map<string, Record<string, string>>([

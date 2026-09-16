@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createAuthStore } from "../apps/api-server/src/auth";
-import { loadAuthStore, insertRefreshToken, revokeAccessSession, revokeRefreshToken, type AuthRepositoryClient } from "../apps/api-server/src/db/auth-repository";
+import { loadAuthStore, insertRefreshToken, revokeAccessSession, revokeRefreshToken, setTitleScope, type AuthRepositoryClient } from "../apps/api-server/src/db/auth-repository";
 import { insertAuditEvent } from "../apps/api-server/src/db/audit-repository";
 
 describe("persistent auth and audit repositories", () => {
@@ -51,5 +51,24 @@ describe("persistent auth and audit repositories", () => {
     expect(writes[1].values).not.toContain("rt-secret");
     expect(writes[2].text).toContain("revoked_access_sessions");
     expect(writes[3].text).toContain("INSERT INTO audit_events");
+  });
+
+  it("updates publisher scope tables atomically", async () => {
+    const queries: string[] = [];
+    let failOnPublisherScope = false;
+    const client: AuthRepositoryClient = {
+      async query(text) {
+        queries.push(text);
+        if (failOnPublisherScope && text.includes("publisher_title_scopes")) throw new Error("scope write failed");
+        return { rows: [] };
+      },
+    };
+    await setTitleScope(client, "user-1", "game-1", "publisher", true);
+    expect(queries[0]).toBe("BEGIN");
+    expect(queries).toContain("COMMIT");
+
+    failOnPublisherScope = true;
+    await expect(setTitleScope(client, "user-1", "game-1", "publisher", true)).rejects.toThrow("scope write failed");
+    expect(queries.at(-1)).toBe("ROLLBACK");
   });
 });

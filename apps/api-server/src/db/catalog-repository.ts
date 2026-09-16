@@ -1,9 +1,8 @@
 import { canAccessPackage, type GameCategory, type GameSummary, type SubscriptionTier } from "@lumatl/shared-types";
 import { demoCategories, demoGames } from "../domain.js";
+import { withTransaction, type TransactionClient } from "./transaction.js";
 
-export type CatalogRepositoryClient = {
-  query(text: string, values?: readonly unknown[]): Promise<{ rows: readonly Record<string, unknown>[] }>;
-};
+export type CatalogRepositoryClient = TransactionClient;
 
 export type CatalogStore = {
   games: Map<string, GameSummary>;
@@ -81,6 +80,22 @@ export async function insertGame(client: CatalogRepositoryClient, game: GameSumm
 
 export async function assignGameCategory(client: CatalogRepositoryClient, gameId: string, categoryId: string): Promise<void> {
   await client.query("INSERT INTO game_categories (game_id, category_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", [gameId, categoryId]);
+}
+
+export async function insertGameWithCategories(client: CatalogRepositoryClient, game: GameSummary, categoryIds: readonly string[]): Promise<void> {
+  await withTransaction(client, async (runner) => {
+    await runner.query(
+      `INSERT INTO games (id, slug, title, engine, adapter_id, identity_rules, status, cover_url, subscription_tier, translation_version)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10)`,
+      [game.id, game.slug, game.title, game.engine, game.adapter_id ?? "renpy-memory-provider", JSON.stringify(game.identity_rules ?? {}), game.status, game.cover_url, game.subscription_tier, game.translation_version],
+    );
+    for (const categoryId of categoryIds) {
+      await runner.query(
+        "INSERT INTO game_categories (game_id, category_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        [game.id, categoryId],
+      );
+    }
+  });
 }
 
 export async function updateGameStatus(client: CatalogRepositoryClient, game: GameSummary): Promise<void> {

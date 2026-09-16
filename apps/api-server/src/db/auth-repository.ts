@@ -195,22 +195,24 @@ export async function setUserRole(client: AuthRepositoryClient, userId: string, 
 }
 
 export async function setTitleScope(client: AuthRepositoryClient, userId: string, gameId: string, role: "translator" | "publisher" | "reviewer", enabled: boolean): Promise<void> {
-  await client.query(
-    `INSERT INTO staff_title_scopes (user_id, game_id, role, status, assigned_at, revoked_at)
-     VALUES ($1, $2, $3, $4, NOW(), CASE WHEN $4 = 'revoked' THEN NOW() ELSE NULL END)
-     ON CONFLICT (user_id, game_id, role) DO UPDATE
-       SET status = EXCLUDED.status, assigned_at = EXCLUDED.assigned_at, revoked_at = EXCLUDED.revoked_at`,
-    [userId, gameId, role, enabled ? "active" : "revoked"],
-  );
-  if (role === "publisher") {
-    await client.query(
-      `INSERT INTO publisher_title_scopes (publisher_id, game_id, status, assigned_at, revoked_at)
-       VALUES ($1, $2, $3, NOW(), CASE WHEN $3 = 'revoked' THEN NOW() ELSE NULL END)
-       ON CONFLICT (publisher_id, game_id) DO UPDATE
-       SET status = EXCLUDED.status, assigned_at = EXCLUDED.assigned_at, revoked_at = EXCLUDED.revoked_at`,
-      [userId, gameId, enabled ? "active" : "revoked"],
+  await withTransaction(client, async (runner) => {
+    await runner.query(
+      `INSERT INTO staff_title_scopes (user_id, game_id, role, status, assigned_at, revoked_at)
+       VALUES ($1, $2, $3, $4, NOW(), CASE WHEN $4 = 'revoked' THEN NOW() ELSE NULL END)
+       ON CONFLICT (user_id, game_id, role) DO UPDATE
+         SET status = EXCLUDED.status, assigned_at = EXCLUDED.assigned_at, revoked_at = EXCLUDED.revoked_at`,
+      [userId, gameId, role, enabled ? "active" : "revoked"],
     );
-  }
+    if (role === "publisher") {
+      await runner.query(
+        `INSERT INTO publisher_title_scopes (publisher_id, game_id, status, assigned_at, revoked_at)
+         VALUES ($1, $2, $3, NOW(), CASE WHEN $3 = 'revoked' THEN NOW() ELSE NULL END)
+         ON CONFLICT (publisher_id, game_id) DO UPDATE
+         SET status = EXCLUDED.status, assigned_at = EXCLUDED.assigned_at, revoked_at = EXCLUDED.revoked_at`,
+        [userId, gameId, enabled ? "active" : "revoked"],
+      );
+    }
+  });
 }
 
 export async function persistSubscriptionEvent(client: AuthRepositoryClient, event: SubscriptionEvent): Promise<boolean> {
@@ -270,18 +272,20 @@ export async function expireLaunchSessions(client: AuthRepositoryClient): Promis
 }
 
 export async function cleanupAuthState(client: AuthRepositoryClient, refreshRetentionMs: number, revokedSessionRetentionMs: number): Promise<{ refresh_tokens: number; revoked_sessions: number }> {
-  const refreshTokens = await client.query(
-    `DELETE FROM refresh_tokens
-      WHERE expires_at <= NOW()
-         OR (revoked_at IS NOT NULL AND revoked_at < NOW() - ($1::double precision * INTERVAL '1 millisecond'))
-      RETURNING id`,
-    [refreshRetentionMs],
-  );
-  const revokedSessions = await client.query(
-    `DELETE FROM revoked_access_sessions
-      WHERE revoked_at < NOW() - ($1::double precision * INTERVAL '1 millisecond')
-      RETURNING session_id`,
-    [revokedSessionRetentionMs],
-  );
-  return { refresh_tokens: refreshTokens.rows.length, revoked_sessions: revokedSessions.rows.length };
+  return withTransaction(client, async (runner) => {
+    const refreshTokens = await runner.query(
+      `DELETE FROM refresh_tokens
+        WHERE expires_at <= NOW()
+           OR (revoked_at IS NOT NULL AND revoked_at < NOW() - ($1::double precision * INTERVAL '1 millisecond'))
+        RETURNING id`,
+      [refreshRetentionMs],
+    );
+    const revokedSessions = await runner.query(
+      `DELETE FROM revoked_access_sessions
+        WHERE revoked_at < NOW() - ($1::double precision * INTERVAL '1 millisecond')
+        RETURNING session_id`,
+      [revokedSessionRetentionMs],
+    );
+    return { refresh_tokens: refreshTokens.rows.length, revoked_sessions: revokedSessions.rows.length };
+  });
 }
