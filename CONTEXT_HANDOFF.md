@@ -73,6 +73,7 @@ GET  /health
 GET  /runtime/adapters
 POST /billing/webhooks/:provider
 POST /admin/subscriptions/reconcile
+POST /admin/artifacts/:packageId/rewrap
 POST /auth/login
 POST /auth/refresh
 GET  /me
@@ -115,8 +116,8 @@ The package builder has RSA-SHA256 manifest signing/verification, SHA-256 file h
 Last test run:
 
 ```text
-Test Files  24 passed (24)
-Tests       78 passed (78)
+Test Files  25 passed (25)
+Tests       79 passed (79)
 ```
 
 Successful builds: desktop Vite, Tauri release, website, admin panel, API TypeScript, Ren'Py inspector and package-builder.

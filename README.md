@@ -48,6 +48,7 @@ GET  /runtime/adapters
 POST /billing/webhooks/:provider
 GET  /updates/loader
 POST /admin/subscriptions/reconcile
+POST /admin/artifacts/:packageId/rewrap
 POST /launch-sessions
 POST /launch-sessions/:id/provider-grant   # native host only, one-time
 POST /launch-sessions/:id/close

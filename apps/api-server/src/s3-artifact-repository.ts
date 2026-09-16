@@ -116,6 +116,43 @@ export class S3ArtifactRepository implements TranslationArtifactRepository {
     };
     await this.options.client.send(new PutObjectCommand(commandInput));
   }
+
+  async rewrap(packageId: string, targetKmsKeyId: string): Promise<void> {
+    if (!targetKmsKeyId.trim() || !this.options.kmsClient) throw new Error("KMS client and target key are required");
+    const response = await this.options.client.send(new GetObjectCommand({
+      Bucket: this.options.bucket,
+      Key: this.objectKey(packageId),
+    }));
+    const body = (response as { Body?: S3ObjectBody }).Body;
+    if (!body?.transformToString) throw new Error("S3 artifact body is unavailable");
+    const persisted = JSON.parse(await body.transformToString()) as PersistedS3Artifact;
+    if (!persisted.key_envelope || persisted.key_envelope.algorithm !== "aws-kms") throw new Error("artifact does not use an AWS KMS envelope");
+    const dataKey = await this.unwrapKey(packageId, persisted.key_envelope);
+    const encrypted = await this.options.kmsClient.send(new EncryptCommand({
+      KeyId: targetKmsKeyId,
+      Plaintext: dataKey,
+      EncryptionContext: { package_id: packageId },
+    }));
+    const blob = (encrypted as { CiphertextBlob?: Uint8Array }).CiphertextBlob;
+    if (!blob) throw new Error("KMS did not return a ciphertext blob");
+    persisted.key_envelope = {
+      algorithm: "aws-kms",
+      key_id: targetKmsKeyId,
+      ciphertext_base64: Buffer.from(blob).toString("base64url"),
+    };
+    await this.options.client.send(new PutObjectCommand({
+      Bucket: this.options.bucket,
+      Key: this.objectKey(packageId),
+      Body: JSON.stringify(persisted),
+      ContentType: "application/json",
+      ServerSideEncryption: this.options.serverSideEncryption,
+      SSEKMSKeyId: targetKmsKeyId,
+      Metadata: {
+        package_id: packageId,
+        ciphertext_sha256: persisted.manifest.payload.ciphertext_sha256,
+      },
+    }));
+  }
 }
 
 function decodeMasterKey(value: string | undefined): Buffer {

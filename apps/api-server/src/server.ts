@@ -268,6 +268,23 @@ app.post("/admin/subscriptions/reconcile", async (request, reply) => {
   for (const userId of expiredUserIds) await recordAudit(auth.user.id, "subscription_expired", "user", userId, { reconciled_at: now });
   return { expired_user_ids: expiredUserIds };
 });
+app.post("/admin/artifacts/:packageId/rewrap", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  if (!auth.user.roles.includes("super_admin")) return reply.code(403).send({ error: "super_admin_role_required" });
+  const targetKmsKeyId = (request.body as { kms_key_id?: string } | undefined)?.kms_key_id?.trim();
+  if (!targetKmsKeyId) return reply.code(400).send({ error: "kms_key_id is required" });
+  const rewrap = (artifactRepository as { rewrap?: (packageId: string, keyId: string) => Promise<void> }).rewrap;
+  if (!rewrap) return reply.code(409).send({ error: "artifact_repository_does_not_support_kms_rewrap" });
+  const packageId = (request.params as { packageId: string }).packageId;
+  try {
+    await rewrap.call(artifactRepository, packageId, targetKmsKeyId);
+  } catch (error) {
+    return reply.code(409).send({ error: "artifact_rewrap_failed", reason: error instanceof Error ? error.message : "unknown" });
+  }
+  await recordAudit(auth.user.id, "artifact_key_rewrapped", "translation_artifact", packageId, { kms_key_id: targetKmsKeyId });
+  return { ok: true, package_id: packageId, kms_key_id: targetKmsKeyId };
+});
 app.get("/me", async (request, reply) => {
   const auth = authenticatedRequest(request);
   if (!auth) return reply.code(401).send({ error: "authentication_required" });
