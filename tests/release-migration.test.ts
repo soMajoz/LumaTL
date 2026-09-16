@@ -18,6 +18,7 @@ describe("release workflow migration", () => {
       { id: "004_dynamic_catalog_metadata", file: "migrations/004_dynamic_catalog_metadata.sql" },
       { id: "005_release_archive", file: "migrations/005_release_archive.sql" },
       { id: "006_staff_title_scopes", file: "migrations/006_staff_title_scopes.sql" },
+      { id: "007_engine_adapters", file: "migrations/007_engine_adapters.sql" },
     ]);
   });
 
@@ -85,5 +86,10 @@ describe("release workflow migration", () => {
     expect(staffSql).toContain("CREATE TABLE IF NOT EXISTS staff_title_scopes");
     expect(staffSql).toContain("role TEXT NOT NULL CHECK (role IN ('translator', 'publisher', 'reviewer'))");
     expect(staffSql).toContain("ON DELETE RESTRICT");
+  });
+
+  it("keeps engine adapter requirements as explicit catalog metadata", () => {
+    expect(readMigration("007_engine_adapters.sql")).toContain("adapter_id");
+    expect(readMigration("007_engine_adapters.sql")).toContain("games_adapter_lookup");
   });
 });

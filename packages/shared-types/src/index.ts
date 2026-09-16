@@ -34,7 +34,7 @@ export type ReleaseCompatibility =
 export type TranslationRelease = {
   id: string;
   game_id: string;
-  engine: "renpy";
+  engine: EngineId;
   compatibility: ReleaseCompatibility;
   translation_version: string;
   package_id: string;
@@ -69,7 +69,7 @@ export type ReleaseSelection = {
 
 export type ReleaseSelectionInput = {
   game_id: string;
-  engine: TranslationRelease["engine"];
+  engine: EngineId;
   game_version: string;
   game_fingerprint?: string;
   user_tier: SubscriptionTier;
@@ -381,6 +381,19 @@ export function canDecideApprovalRequest(actor: ReleaseWorkflowActor, request: R
 
 export type InstallStrategy = "renpy_memory_provider";
 
+export type EngineId = "renpy" | "unity";
+
+export type EngineAdapterDescriptor = {
+  adapter_id: string;
+  engine: EngineId;
+  adapter_version: string;
+  min_launcher_version: string;
+  provider_protocol: number;
+  launch_strategy: "renpy_bootstrap_named_pipe" | "unity_signed_runtime";
+  signed_release_sha256: string;
+  status: "active" | "deprecated";
+};
+
 export type TranslationFile = {
   path: string;
   sha256: string;
@@ -411,7 +424,7 @@ export type ProviderArtifactGrant = {
 export type TranslationPackageManifest = {
   package_id: string;
   game_id: string;
-  engine: "renpy";
+  engine: EngineId;
   language: string;
   package_version: string;
   required_game_version: string;
@@ -427,7 +440,9 @@ export type GameSummary = {
   id: string;
   title: string;
   slug: string;
-  engine: "renpy";
+  engine: EngineId;
+  adapter_id?: string;
+  adapter_available?: boolean;
   genres: string[];
   cover_url: string;
   subscription_tier: SubscriptionTier;

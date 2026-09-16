@@ -70,6 +70,7 @@ The API currently has demo and foundation endpoints:
 
 ```text
 GET  /health
+GET  /runtime/adapters
 POST /auth/login
 POST /auth/refresh
 GET  /me

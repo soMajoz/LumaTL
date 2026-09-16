@@ -9,6 +9,7 @@ coverage/
 *.tsbuildinfo
 *.log
 *.local
+data/
 .env
 .env.*
 !.env.example

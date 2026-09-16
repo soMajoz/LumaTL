@@ -1,19 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { BookOpen, ChevronDown, Download, Gamepad2, Grid2X2, Library, LogOut, Menu, Search, Settings, ShieldCheck, Sparkles, UserRound, X } from "lucide-react";
 import { createChatThread, createLaunchSession, discoverGameCandidates, getDeviceFingerprint, loadCatalog, loadChatMessages, loadChatSpaces, loadChatThreads, loadCurrentUser, loadSources, loadTaxonomy, login, logout, sendChatMessage, startProvider, submitBugReport, verifyGameFolder, type NativeCandidate } from "./api";
-import type { AuthenticatedUser, ChatMessage, ChatThread, GameSource } from "@lumatl/shared-types";
+import type { AuthenticatedUser, ChatMessage, ChatThread, EngineId, GameSource } from "@lumatl/shared-types";
 
 type Tier = "Free" | "VIP" | "Premium";
-type Game = { id: string; title: string; subtitle: string; genre: string; tier: Tier; color: string; mark: string; progress?: number; installed?: boolean; updated?: boolean };
+type Game = { id: string; title: string; subtitle: string; genre: string; tier: Tier; color: string; mark: string; engine: EngineId; adapterAvailable: boolean; version: string; progress?: number; installed?: boolean; updated?: boolean };
 
-const games: Game[] = [
-  { id: "game-aurora", title: "Aurora Letters", subtitle: "The city remembers what you forgot.", genre: "Narrative", tier: "Free", color: "#234b63", mark: "AL", installed: true, progress: 100 },
-  { id: "game-afterlight", title: "Afterlight Protocol", subtitle: "A quiet signal from a vanished orbit.", genre: "Sci-fi", tier: "VIP", color: "#39584d", mark: "AP", updated: true },
-  { id: "game-velvet", title: "Velvet Season", subtitle: "Every summer has a second act.", genre: "Drama", tier: "Premium", color: "#64454a", mark: "VS" },
-  { id: "game-northbound", title: "Northbound", subtitle: "A train, three promises, no return ticket.", genre: "Romance", tier: "VIP", color: "#4c4c3e", mark: "NB" },
-  { id: "game-paper-moon", title: "Paper Moon Motel", subtitle: "Leave a light on for the night shift.", genre: "Mystery", tier: "Premium", color: "#3e4d62", mark: "PM" },
-  { id: "game-small-hours", title: "Small Hours", subtitle: "The conversations after everyone leaves.", genre: "Slice of life", tier: "Free", color: "#4a5a52", mark: "SH" },
-];
+const games: Game[] = [];
 
 const tierClass = (tier: Tier) => tier.toLowerCase();
 
@@ -49,6 +42,9 @@ export function App() {
         mark: game.title.split(" ").map((word) => word[0]).join("").slice(0, 2),
         installed: game.installed,
         updated: game.update_available,
+        engine: game.engine,
+        adapterAvailable: game.adapter_available !== false,
+        version: game.translation_version,
       }));
       setCatalog(mapped);
       setGenres(taxonomy.filters.genres);
@@ -62,6 +58,9 @@ export function App() {
     const matchesTier = tier === "All tiers" || game.tier === tier;
     return matchesQuery && matchesGenre && matchesTier;
   }), [catalog, query, genre, tier]);
+  const featured = catalog.find((game) => game.updated) ?? catalog[0];
+  const installedCount = catalog.filter((game) => game.installed).length;
+  const updateCount = catalog.filter((game) => game.updated).length;
 
   if (!signedIn) return <LoginView onLogin={(user) => { setAccount(user); setSignedIn(true); }} />;
   const accountName = account?.email.split("@")[0] ?? "LumaTL member";
@@ -71,7 +70,7 @@ export function App() {
     <aside className={mobileNav ? "sidebar open" : "sidebar"}>
       <div className="brand-lockup"><div className="brand-orbit"><span /></div><div><strong>Luma<span>TL</span></strong><small>translation library</small></div></div>
       <div className="account-chip"><div className="avatar">{accountName.slice(0, 2).toUpperCase()}</div><div><b>{accountName}</b><small>{accountTier} member</small></div><ChevronDown size={15} /></div>
-      <nav><p className="nav-label">Workspace</p><NavItem icon={<Library size={17} />} label="Library" active={section === "Library"} onClick={() => { setSection("Library"); setMobileNav(false); }} /><NavItem icon={<Grid2X2 size={17} />} label="Browse catalog" active={section === "Browse catalog"} onClick={() => { setSection("Browse catalog"); setMobileNav(false); }} /><NavItem icon={<Download size={17} />} label="Updates" count="2" active={section === "Updates"} onClick={() => { setSection("Updates"); setMobileNav(false); }} /><NavItem icon={<BookOpen size={17} />} label="Chats" active={section === "Chats"} onClick={() => { setSection("Chats"); setMobileNav(false); }} /></nav>
+      <nav><p className="nav-label">Workspace</p><NavItem icon={<Library size={17} />} label="Library" active={section === "Library"} onClick={() => { setSection("Library"); setMobileNav(false); }} /><NavItem icon={<Grid2X2 size={17} />} label="Browse catalog" active={section === "Browse catalog"} onClick={() => { setSection("Browse catalog"); setMobileNav(false); }} /><NavItem icon={<Download size={17} />} label="Updates" count={updateCount ? String(updateCount) : undefined} active={section === "Updates"} onClick={() => { setSection("Updates"); setMobileNav(false); }} /><NavItem icon={<BookOpen size={17} />} label="Chats" active={section === "Chats"} onClick={() => { setSection("Chats"); setMobileNav(false); }} /></nav>
       <nav className="nav-bottom"><p className="nav-label">Account</p><NavItem icon={<UserRound size={17} />} label="Profile" active={section === "Profile"} onClick={() => setSection("Profile")} /><NavItem icon={<Settings size={17} />} label="Settings" active={section === "Settings"} onClick={() => setSection("Settings")} /></nav>
       <div className="sidebar-foot"><div className="secure"><ShieldCheck size={15} /><span>Private catalog<br /><small>Device linked</small></span></div><button className="logout" onClick={() => { logout(); setAccount(null); setSignedIn(false); }}><LogOut size={16} />Sign out</button></div>
     </aside>
@@ -79,8 +78,8 @@ export function App() {
     <main className="main-content">
       <header className="topbar"><button className="icon-button mobile-menu" onClick={() => setMobileNav(true)}><Menu size={20} /></button><div className="breadcrumb"><span>Workspace</span><b>/</b><strong>{section}</strong></div><div className="top-actions"><button className="icon-button"><BookOpen size={18} /></button><button className="status-pill"><span style={{ background: providerOnline ? undefined : "#e39d8b" }} />{providerOnline ? "Catalog online" : "Offline preview"}</button><button className="icon-button profile-mini">{accountName.slice(0, 2).toUpperCase()}</button></div></header>
       {section === "Profile" ? <Profile account={account} /> : section === "Settings" ? <SettingsView /> : section === "Chats" ? <ChatView /> : <>
-        <section className="page-heading"><div><p className="eyebrow"><Sparkles size={14} /> Personal library</p><h1>Stories in your light.</h1><p className="heading-copy">Translations are ready when you are. Your games stay on your device.</p></div><div className="heading-stat"><b>3</b><span>installed<br />translations</span></div></section>
-        <section className="feature-strip"><div className="feature-art"><div className="art-ring ring-one" /><div className="art-ring ring-two" /><span>AP</span></div><div className="feature-copy"><div className="feature-meta"><span className="new-dot" />New translation available</div><h2>Afterlight Protocol</h2><p>Russian translation · version 0.9.4</p></div><button className="button primary" onClick={() => setSelected(catalog.find((game) => game.id === "game-afterlight") ?? games[1])}><Download size={16} />Review update</button></section>
+        <section className="page-heading"><div><p className="eyebrow"><Sparkles size={14} /> Personal library</p><h1>Stories in your light.</h1><p className="heading-copy">Translations are ready when you are. Your games stay on your device.</p></div><div className="heading-stat"><b>{installedCount}</b><span>installed<br />translations</span></div></section>
+        {featured && <section className="feature-strip"><div className="feature-art"><div className="art-ring ring-one" /><div className="art-ring ring-two" /><span>{featured.mark}</span></div><div className="feature-copy"><div className="feature-meta"><span className="new-dot" />{featured.updated ? "New translation available" : "Latest catalog release"}</div><h2>{featured.title}</h2><p>{featured.engine} · translation version {featured.version}</p></div><button className="button primary" onClick={() => setSelected(featured)}><Download size={16} />{featured.updated ? "Review update" : "Open title"}</button></section>}
         <section className="catalog-tools"><div className="section-title"><h2>{section === "Updates" ? "Updates" : section === "Browse catalog" ? "Browse catalog" : "Your library"}</h2><span>{filtered.length} titles</span></div><div className="filters"><label className="search"><Search size={17} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search titles" /></label><select value={genre} onChange={(event) => setGenre(event.target.value)}><option>All genres</option>{genres.map((item) => <option key={item}>{item}</option>)}</select><select value={tier} onChange={(event) => setTier(event.target.value)}><option>All tiers</option><option>Free</option><option>VIP</option><option>Premium</option></select></div></section>
         <section className="game-grid">{filtered.map((game) => <GameCard key={game.id} game={game} onOpen={() => setSelected(game)} />)}</section>
       </>}
@@ -91,7 +90,7 @@ export function App() {
 
 function NavItem({ icon, label, active, count, onClick }: { icon: React.ReactNode; label: string; active: boolean; count?: string; onClick: () => void }) { return <button className={active ? "nav-item active" : "nav-item"} onClick={onClick}>{icon}<span>{label}</span>{count && <em>{count}</em>}</button>; }
 
-function GameCard({ game, onOpen }: { game: Game; onOpen: () => void }) { return <article className="game-card" onClick={onOpen}><div className="cover" style={{ background: `linear-gradient(135deg, ${game.color}, #17222c)` }}><div className="cover-stars">✦　·　✧</div><span className="cover-mark">{game.mark}</span><span className={`tier-badge ${tierClass(game.tier)}`}>{game.tier}</span>{game.updated && <span className="update-badge">Update</span>}</div><div className="card-body"><div className="card-kicker"><span>{game.genre}</span><i />{game.installed ? <span className="installed"><span />Installed</span> : <span>v1.0.0</span>}</div><h3>{game.title}</h3><p>{game.subtitle}</p>{game.installed ? <div className="progress-row"><span>Ready to play</span><b>100%</b></div> : <button className="card-action" onClick={(event) => { event.stopPropagation(); onOpen(); }}>{game.tier === "Free" ? "Install translation" : "View access"}<span>↗</span></button>}</div></article>; }
+function GameCard({ game, onOpen }: { game: Game; onOpen: () => void }) { return <article className="game-card" onClick={onOpen}><div className="cover" style={{ background: `linear-gradient(135deg, ${game.color}, #17222c)` }}><div className="cover-stars">✦　·　✧</div><span className="cover-mark">{game.mark}</span><span className={`tier-badge ${tierClass(game.tier)}`}>{game.tier}</span>{game.updated && <span className="update-badge">Update</span>}{!game.adapterAvailable && <span className="update-badge">Adapter update</span>}</div><div className="card-body"><div className="card-kicker"><span>{game.genre}</span><i />{game.installed ? <span className="installed"><span />Installed</span> : <span>v{game.version}</span>}</div><h3>{game.title}</h3><p>{game.subtitle}</p>{game.installed ? <div className="progress-row"><span>{game.adapterAvailable ? "Ready to play" : "Runtime update required"}</span><b>{game.adapterAvailable ? "100%" : "—"}</b></div> : <button className="card-action" onClick={(event) => { event.stopPropagation(); onOpen(); }}>{game.adapterAvailable ? (game.tier === "Free" ? "Install translation" : "View access") : "View compatibility"}<span>↗</span></button>}</div></article>; }
 
 function GameModal({ game, onClose }: { game: Game; onClose: () => void }) {
   const [sources, setSources] = useState<GameSource[]>([]);
@@ -132,6 +131,10 @@ function GameModal({ game, onClose }: { game: Game; onClose: () => void }) {
   };
 
   const launch = async () => {
+    if (!game.adapterAvailable) {
+      setStatus("This title needs a signed launcher adapter update before it can launch.");
+      return;
+    }
     if (!verified) {
       setStatus("Verify the game folder before launch.");
       return;

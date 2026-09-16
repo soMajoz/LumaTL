@@ -2,10 +2,11 @@ import { afterAll, describe, expect, it } from "vitest";
 import { app } from "../apps/api-server/src/server";
 import { resolveGameRelease } from "../apps/api-server/src/domain";
 
+afterAll(async () => {
+  await app.close();
+});
+
 describe("demo API release selection", () => {
-  afterAll(async () => {
-    await app.close();
-  });
 
   it("resolves the latest published release for version 3", () => {
     const result = resolveGameRelease("game-aurora", "3", undefined, "vip");
@@ -56,5 +57,16 @@ describe("demo API release selection", () => {
 
     expect(response.statusCode).toBe(404);
     expect(response.json()).toEqual({ error: "game not found" });
+  });
+});
+
+describe("runtime adapter catalog", () => {
+  it("exposes signed adapter metadata without allowing arbitrary runtime instructions", async () => {
+    const response = await app.inject({ method: "GET", url: "/runtime/adapters" });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().adapters).toEqual(expect.arrayContaining([
+      expect.objectContaining({ adapter_id: "renpy-memory-provider", launch_strategy: "renpy_bootstrap_named_pipe" }),
+    ]));
+    expect(response.json().adapters[0]).not.toHaveProperty("script");
   });
 });

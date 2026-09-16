@@ -44,6 +44,7 @@ The API foundation now exposes a device-bound online launch flow:
 POST /auth/login
 POST /auth/refresh
 GET  /me
+GET  /runtime/adapters
 POST /launch-sessions
 POST /launch-sessions/:id/provider-grant   # native host only, one-time
 POST /launch-sessions/:id/close

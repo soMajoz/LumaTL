@@ -60,6 +60,7 @@ import {
 import { createProviderArtifact, createTranslationArtifactRepository, seedDemoArtifacts, validateUploadedArtifact, type TranslationArtifactRepository } from "./translation-artifacts.js";
 import { validateManifest } from "@lumatl/shared-types";
 import { verifyManifestSignature } from "../../../tools/package-builder/src/index.js";
+import { engineAdapters, findEngineAdapter } from "./adapters.js";
 
 const app = Fastify({ logger: true });
 await app.register(cors, { origin: true });
@@ -154,6 +155,7 @@ async function recordAudit(actorId: string, eventType: string, targetType: strin
 }
 
 app.get("/health", async () => ({ ok: true, service: "lumatl-api" }));
+app.get("/runtime/adapters", async () => ({ adapters: engineAdapters }));
 app.post("/auth/login", async (request, reply) => {
   const body = (request.body ?? {}) as Partial<{ email: string; password: string; device_name: string; device_fingerprint: string }>;
   if (!body.email || !body.password || !body.device_fingerprint) return reply.code(400).send({ error: "email, password and device_fingerprint are required" });
@@ -185,7 +187,10 @@ app.get("/me", async (request, reply) => {
 });
 app.get("/catalog", async (request) => {
   const auth = authenticatedRequest(request);
-  return { games: catalogForTierFromStore(auth?.user.subscription_tier ?? "free", catalogStore) };
+  return {
+    games: catalogForTierFromStore(auth?.user.subscription_tier ?? "free", catalogStore)
+      .map((game) => ({ ...game, adapter_available: Boolean(findEngineAdapter(game.engine, game.adapter_id)) })),
+  };
 });
 app.get("/catalog/taxonomy", async () => ({
   categories: [...catalogStore.categories.values()].filter((category) => category.active).sort((left, right) => left.sort_order - right.sort_order),
@@ -198,7 +203,10 @@ app.get("/admin/catalog", async (request, reply) => {
   const auth = authenticatedRequest(request);
   if (!auth) return reply.code(401).send({ error: "authentication_required" });
   if (!auth.user.roles.some((role) => role === "admin" || role === "super_admin")) return reply.code(403).send({ error: "admin_role_required" });
-  return { games: [...catalogStore.games.values()], categories: [...catalogStore.categories.values()] };
+  return {
+    games: [...catalogStore.games.values()].map((game) => ({ ...game, adapter_available: Boolean(findEngineAdapter(game.engine, game.adapter_id)) })),
+    categories: [...catalogStore.categories.values()],
+  };
 });
 app.get("/admin/users", async (request, reply) => {
   const auth = authenticatedRequest(request);
@@ -267,15 +275,16 @@ app.post("/admin/games", async (request, reply) => {
   const auth = authenticatedRequest(request);
   if (!auth) return reply.code(401).send({ error: "authentication_required" });
   if (!auth.user.roles.some((role) => role === "admin" || role === "super_admin")) return reply.code(403).send({ error: "admin_role_required" });
-  const body = (request.body ?? {}) as Partial<{ id: string; slug: string; title: string; engine: string; subscription_tier: string; cover_url: string; translation_version: string; category_ids: string[] }>;
+  const body = (request.body ?? {}) as Partial<{ id: string; slug: string; title: string; engine: string; adapter_id: string; subscription_tier: string; cover_url: string; translation_version: string; category_ids: string[] }>;
   const id = body.id?.trim() || `game-${randomUUID()}`;
   const slug = body.slug?.trim().toLowerCase();
   const title = body.title?.trim();
   const categoryIds = body.category_ids ?? [];
-  if (!slug || !title || body.engine !== "renpy" || !subscriptionTiers.includes(body.subscription_tier as (typeof subscriptionTiers)[number])) return reply.code(400).send({ error: "slug, title, renpy engine and valid subscription_tier are required" });
+  const adapter = body.engine === "renpy" ? findEngineAdapter("renpy", body.adapter_id) : null;
+  if (!slug || !title || !adapter || !subscriptionTiers.includes(body.subscription_tier as (typeof subscriptionTiers)[number])) return reply.code(400).send({ error: "slug, title, supported engine adapter and valid subscription_tier are required" });
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || catalogStore.games.has(id) || [...catalogStore.games.values()].some((game) => game.slug === slug)) return reply.code(409).send({ error: "game_id_or_slug_already_exists" });
   if (categoryIds.some((categoryId) => !catalogStore.categories.has(categoryId))) return reply.code(400).send({ error: "unknown_category" });
-  const game: GameSummary = { id, slug, title, engine: "renpy", genres: categoryIds.map((categoryId) => catalogStore.categories.get(categoryId)!.name), cover_url: body.cover_url?.trim() ?? "", subscription_tier: body.subscription_tier as GameSummary["subscription_tier"], status: "draft", translation_version: body.translation_version?.trim() || "0.0.0" };
+  const game: GameSummary = { id, slug, title, engine: adapter.engine, adapter_id: adapter.adapter_id, genres: categoryIds.map((categoryId) => catalogStore.categories.get(categoryId)!.name), cover_url: body.cover_url?.trim() ?? "", subscription_tier: body.subscription_tier as GameSummary["subscription_tier"], status: "draft", translation_version: body.translation_version?.trim() || "0.0.0" };
   if (persistencePool) {
     await insertGame(persistencePool, game);
     for (const categoryId of categoryIds) await assignGameCategory(persistencePool, game.id, categoryId);
@@ -320,7 +329,9 @@ app.post("/games/:id/releases", async (request, reply) => {
   const auth = authenticatedRequest(request);
   if (!auth) return reply.code(401).send({ error: "authentication_required" });
   const gameId = (request.params as { id: string }).id;
-  if (!catalogStore.games.has(gameId)) return reply.code(404).send({ error: "game not found" });
+  const game = catalogStore.games.get(gameId);
+  if (!game) return reply.code(404).send({ error: "game not found" });
+  if (!findEngineAdapter(game.engine, game.adapter_id)) return reply.code(409).send({ error: "engine_adapter_unavailable" });
   const isAdmin = auth.user.roles.includes("admin") || auth.user.roles.includes("super_admin");
   const isPublisher = auth.user.roles.includes("publisher");
   if (!isAdmin && (!isPublisher || !auth.user.assigned_game_ids.includes(gameId))) return reply.code(403).send({ error: "title_scope_denied" });
@@ -335,7 +346,7 @@ app.post("/games/:id/releases", async (request, reply) => {
   const release: TranslationRelease = {
     id: `release-${randomUUID()}`,
     game_id: gameId,
-    engine: "renpy",
+    engine: game.engine,
     compatibility,
     translation_version: body.translation_version.trim(),
     package_id: body.package_id.trim(),
@@ -548,7 +559,9 @@ app.post("/bug-reports", async (request, reply) => {
   if (!body.game_id || !body.game_version || !body.title || !body.description) {
     return reply.code(400).send({ error: "game_id, game_version, title and description are required" });
   }
-  if (!catalogStore.games.has(body.game_id)) return reply.code(404).send({ error: "game not found" });
+  const game = catalogStore.games.get(body.game_id);
+  if (!game) return reply.code(404).send({ error: "game not found" });
+  if (!findEngineAdapter(game.engine, game.adapter_id)) return reply.code(409).send({ error: "engine_adapter_unavailable" });
   const selection = await resolveReleaseForRequest(body.game_id, body.game_version, undefined, auth.user.subscription_tier);
   if (body.release_id && (!selection || selection.release?.id !== body.release_id)) return reply.code(400).send({ error: "release_version_mismatch" });
   const report = addBugReport(supportStore, {
@@ -646,7 +659,11 @@ app.post("/chat/threads/:id/messages", async (request, reply) => {
   if (persistencePool) await insertChatMessage(persistencePool, message);
   return reply.code(201).send({ message });
 });
-app.get("/games/:id", async (request) => ({ game: catalogForTierFromStore("vip", catalogStore).find((game) => game.id === (request.params as { id: string }).id) ?? null }));
+app.get("/games/:id", async (request) => ({
+  game: catalogForTierFromStore("vip", catalogStore)
+    .map((game) => ({ ...game, adapter_available: Boolean(findEngineAdapter(game.engine, game.adapter_id)) }))
+    .find((game) => game.id === (request.params as { id: string }).id) ?? null,
+}));
 app.get("/updates/loader", async () => ({ version: "0.1.0", download_url: null }));
 app.post("/launch-sessions", async (request, reply) => {
   const auth = authenticatedRequest(request);
@@ -657,7 +674,9 @@ app.post("/launch-sessions", async (request, reply) => {
     return reply.code(400).send({ error: "game_id, game_version and device_id are required" });
   }
   if (body.device_id !== auth.device.id) return reply.code(403).send({ error: "device_binding_denied" });
-  if (!catalogStore.games.has(body.game_id)) return reply.code(404).send({ error: "game not found" });
+  const launchGame = catalogStore.games.get(body.game_id);
+  if (!launchGame) return reply.code(404).send({ error: "game not found" });
+  if (!findEngineAdapter(launchGame.engine, launchGame.adapter_id)) return reply.code(409).send({ error: "engine_adapter_unavailable" });
 
   const selection = await resolveReleaseForRequest(body.game_id, body.game_version, body.fingerprint, auth.user.subscription_tier);
   if (!selection) return reply.code(404).send({ error: "game not found" });

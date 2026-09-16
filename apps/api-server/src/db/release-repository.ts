@@ -1,4 +1,4 @@
-import type { ReleaseApprovalRequest, TranslationRelease, TranslationReleaseArchive } from "@lumatl/shared-types";
+import type { EngineId, ReleaseApprovalRequest, TranslationRelease, TranslationReleaseArchive } from "@lumatl/shared-types";
 
 export type ReleaseRepositoryClient = {
   query(text: string, values?: readonly unknown[]): Promise<{ rows: readonly Record<string, unknown>[] }>;
@@ -14,7 +14,7 @@ function mapReleaseRows(rows: readonly Record<string, unknown>[]): TranslationRe
     releases.set(String(row.id), {
       id: String(row.id),
       game_id: String(row.game_id),
-      engine: "renpy",
+      engine: (row.engine ?? "renpy") as EngineId,
       compatibility,
       translation_version: String(row.translation_version),
       package_id: String(row.package_id),
@@ -30,9 +30,10 @@ function mapReleaseRows(rows: readonly Record<string, unknown>[]): TranslationRe
 
 async function queryReleases(client: ReleaseRepositoryClient, gameId?: string, publishedOnly = false): Promise<TranslationRelease[]> {
   const result = await client.query(
-    `SELECT r.id, r.game_id, r.created_by, r.translation_version, r.package_id, r.tier, r.status,
+    `SELECT r.id, r.game_id, r.created_by, g.engine, r.translation_version, r.package_id, r.tier, r.status,
             r.published_at, r.release_sequence, c.kind, c.game_version, c.fingerprint
        FROM translation_releases r
+       JOIN games g ON g.id = r.game_id
        JOIN release_compatibilities c ON c.release_id = r.id
       WHERE ${gameId ? "r.game_id = $1 AND " : ""}${publishedOnly ? "r.status = 'published'" : "TRUE"}
       ORDER BY r.published_at DESC, r.release_sequence DESC, r.id ASC`,

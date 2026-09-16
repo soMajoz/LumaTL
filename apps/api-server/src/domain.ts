@@ -1,4 +1,4 @@
-import type { GameCategory, GameSummary, ReleaseSelection, SubscriptionTier, TranslationRelease } from "@lumatl/shared-types";
+import type { EngineId, GameCategory, GameSummary, ReleaseSelection, SubscriptionTier, TranslationRelease } from "@lumatl/shared-types";
 import { canAccessPackage, selectLatestPublishedRelease } from "@lumatl/shared-types";
 
 export const demoGames: GameSummary[] = [
@@ -101,7 +101,7 @@ export function resolveGameReleaseFromReleases(
   gameFingerprint: string | undefined,
   userTier: SubscriptionTier,
   releases: readonly TranslationRelease[],
-  engine: "renpy" = "renpy",
+  engine: EngineId = "renpy",
 ): ReleaseSelection | null {
   const game = demoGames.find((candidate) => candidate.id === gameId);
   return selectLatestPublishedRelease({

@@ -50,6 +50,8 @@ export default function Admin() {
   const [games, setGames] = useState<CatalogGame[]>([]);
   const [archives, setArchives] = useState<ReleaseArchive[]>([]);
   const [partners, setPartners] = useState<PartnerUser[]>([]);
+  const [packageFormOpen, setPackageFormOpen] = useState(false);
+  const [packageForm, setPackageForm] = useState({ game_id: "", game_version: "", translation_version: "", package_id: "", tier: "vip", manifest: "", ciphertext_base64: "", data_key_base64: "" });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -138,6 +140,31 @@ export default function Admin() {
     });
     await reload();
   };
+  const uploadPackage = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!token) return;
+    try {
+      const release = await request<{ release: Release }>(`/games/${packageForm.game_id}/releases`, token, {
+        method: "POST",
+        body: JSON.stringify({
+          compatibility: { kind: "exact", game_version: packageForm.game_version },
+          translation_version: packageForm.translation_version,
+          package_id: packageForm.package_id,
+          tier: packageForm.tier,
+        }),
+      });
+      const manifest = JSON.parse(packageForm.manifest);
+      await request(`/releases/${release.release.id}/artifact`, token, {
+        method: "POST",
+        body: JSON.stringify({ manifest, ciphertext_base64: packageForm.ciphertext_base64, data_key_base64: packageForm.data_key_base64 }),
+      });
+      setPackageFormOpen(false);
+      setPackageForm({ game_id: "", game_version: "", translation_version: "", package_id: "", tier: "vip", manifest: "", ciphertext_base64: "", data_key_base64: "" });
+      await reload();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Package upload failed.");
+    }
+  };
 
   const pendingApprovals = useMemo(() => approvals.filter((approval) => approval.status === "pending"), [approvals]);
   const gameName = (gameId: string) => games.find((game) => game.id === gameId)?.title ?? gameId;
@@ -160,7 +187,8 @@ export default function Admin() {
       <main>
         <header><div><span className="crumb">LumaTL / Control room</span><h1>Release control room.</h1></div><div className="admin-header-right"><button className="search-button"><Search size={16} />Search</button><div className="admin-avatar">AA</div></div></header>
         <div className="admin-content">
-          <div className="dashboard-heading"><div><p className="eyebrow">Approval overview</p><h2>Translation packages</h2></div><button className="create-button"><Plus size={16} />New package</button></div>
+          <div className="dashboard-heading"><div><p className="eyebrow">Approval overview</p><h2>Translation packages</h2></div><button className="create-button" onClick={() => setPackageFormOpen((open) => !open)}><Plus size={16} />New package</button></div>
+          {packageFormOpen && <form className="package-form" onSubmit={uploadPackage}><div className="table-heading"><div><h3>Upload encrypted release</h3><span>Only manifest, ciphertext and the per-release DEK are accepted.</span></div><button type="button" className="text-button" onClick={() => setPackageFormOpen(false)}>Close</button></div><div className="package-form-grid"><label>Game<select required value={packageForm.game_id} onChange={(event) => setPackageForm({ ...packageForm, game_id: event.target.value })}><option value="">Select title</option>{games.map((game) => <option key={game.id} value={game.id}>{game.title}</option>)}</select></label><label>Game version<input required value={packageForm.game_version} onChange={(event) => setPackageForm({ ...packageForm, game_version: event.target.value })} placeholder="3" /></label><label>Translation version<input required value={packageForm.translation_version} onChange={(event) => setPackageForm({ ...packageForm, translation_version: event.target.value })} placeholder="1.0.0" /></label><label>Package ID<input required value={packageForm.package_id} onChange={(event) => setPackageForm({ ...packageForm, package_id: event.target.value })} placeholder="aurora-v3-1" /></label><label>Tier<select value={packageForm.tier} onChange={(event) => setPackageForm({ ...packageForm, tier: event.target.value })}><option value="free">Free</option><option value="vip">VIP</option><option value="premium">Premium</option></select></label></div><label>Manifest JSON<textarea required value={packageForm.manifest} onChange={(event) => setPackageForm({ ...packageForm, manifest: event.target.value })} placeholder='{"package_id":"...","game_id":"..."}' /></label><label>Ciphertext base64url<textarea required value={packageForm.ciphertext_base64} onChange={(event) => setPackageForm({ ...packageForm, ciphertext_base64: event.target.value })} /></label><label>Data key base64url<textarea required value={packageForm.data_key_base64} onChange={(event) => setPackageForm({ ...packageForm, data_key_base64: event.target.value })} /></label><div className="package-form-actions"><button className="create-button" type="submit">Validate and upload</button></div></form>}
           <div className="stats">
             <Stat label="Visible releases" value={String(releases.length)} change={loading ? "Refreshing" : "Live from API"} />
             <Stat label="Pending approvals" value={String(pendingApprovals.length).padStart(2, "0")} change={pendingApprovals.length ? "Needs attention" : "All clear"} warn={pendingApprovals.length > 0} />
