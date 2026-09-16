@@ -92,6 +92,7 @@ mod windows_provider {
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_MESSAGE,
         PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_WAIT,
     };
+    use zeroize::{Zeroize, Zeroizing};
 
     fn wide(value: &str) -> Vec<u16> {
         OsStr::new(value).encode_wide().chain(once(0)).collect()
@@ -214,22 +215,32 @@ mod windows_provider {
         true
     }
 
-    fn decrypt_artifact(artifact: ProviderArtifact) -> Result<HashMap<String, String>, String> {
+    fn zeroize_translations(translations: &mut HashMap<String, String>) {
+        for (mut key, mut value) in translations.drain() {
+            key.zeroize();
+            value.zeroize();
+        }
+    }
+
+    fn decrypt_artifact(mut artifact: ProviderArtifact) -> Result<HashMap<String, String>, String> {
         if artifact.payload.algorithm != "aes-256-gcm" {
             return Err("unsupported translation artifact algorithm".to_string());
         }
         let ciphertext = URL_SAFE_NO_PAD
-            .decode(artifact.ciphertext_base64)
+            .decode(&artifact.ciphertext_base64)
             .map_err(|_| "invalid translation ciphertext".to_string())?;
         let key = URL_SAFE_NO_PAD
-            .decode(artifact.key_base64)
+            .decode(&artifact.key_base64)
             .map_err(|_| "invalid translation key".to_string())?;
         let nonce = URL_SAFE_NO_PAD
-            .decode(artifact.payload.nonce)
+            .decode(&artifact.payload.nonce)
             .map_err(|_| "invalid translation nonce".to_string())?;
         let auth_tag = URL_SAFE_NO_PAD
-            .decode(artifact.payload.auth_tag)
+            .decode(&artifact.payload.auth_tag)
             .map_err(|_| "invalid translation auth tag".to_string())?;
+        artifact.key_base64.zeroize();
+        artifact.payload.nonce.zeroize();
+        artifact.payload.auth_tag.zeroize();
         if key.len() != 32
             || nonce.len() != 12
             || auth_tag.len() != 16
@@ -241,13 +252,16 @@ mod windows_provider {
         if hash != artifact.payload.ciphertext_sha256 {
             return Err("translation artifact hash mismatch".to_string());
         }
+        let key = Zeroizing::new(key);
         let cipher =
             Aes256Gcm::new_from_slice(&key).map_err(|_| "invalid translation key".to_string())?;
         let mut authenticated_ciphertext = ciphertext;
         authenticated_ciphertext.extend_from_slice(&auth_tag);
-        let plaintext = cipher
-            .decrypt(Nonce::from_slice(&nonce), authenticated_ciphertext.as_ref())
-            .map_err(|_| "translation artifact authentication failed".to_string())?;
+        let plaintext = Zeroizing::new(
+            cipher
+                .decrypt(Nonce::from_slice(&nonce), authenticated_ciphertext.as_ref())
+                .map_err(|_| "translation artifact authentication failed".to_string())?,
+        );
         serde_json::from_slice(&plaintext)
             .map_err(|_| "translation artifact payload is invalid".to_string())
     }
@@ -262,43 +276,50 @@ mod windows_provider {
         let translations = decrypt_artifact(artifact)?;
         let pipe_name = format!(r"\\.\pipe\lumatl-{}", uuid_seed(&session_token));
         let thread_pipe_name = pipe_name.clone();
-        thread::spawn(move || loop {
-            let name = wide(&thread_pipe_name);
-            let handle = unsafe {
-                CreateNamedPipeW(
-                    name.as_ptr(),
-                    PIPE_ACCESS_DUPLEX,
-                    PIPE_TYPE_MESSAGE
-                        | PIPE_READMODE_MESSAGE
-                        | PIPE_WAIT
-                        | PIPE_REJECT_REMOTE_CLIENTS,
-                    1,
-                    64 * 1024,
-                    64 * 1024,
-                    1000,
-                    null_mut(),
-                )
-            };
-            if handle == INVALID_HANDLE_VALUE {
-                break;
-            }
-            let connected = unsafe {
-                ConnectNamedPipe(handle, null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED
-            };
-            if connected {
-                let should_stop = handle_client(handle, &session_token, &translations);
-                unsafe {
-                    DisconnectNamedPipe(handle);
-                    CloseHandle(handle);
-                }
-                if should_stop {
+        thread::spawn(move || {
+            let mut session_token = session_token;
+            let mut translations = translations;
+            loop {
+                let name = wide(&thread_pipe_name);
+                let handle = unsafe {
+                    CreateNamedPipeW(
+                        name.as_ptr(),
+                        PIPE_ACCESS_DUPLEX,
+                        PIPE_TYPE_MESSAGE
+                            | PIPE_READMODE_MESSAGE
+                            | PIPE_WAIT
+                            | PIPE_REJECT_REMOTE_CLIENTS,
+                        1,
+                        64 * 1024,
+                        64 * 1024,
+                        1000,
+                        null_mut(),
+                    )
+                };
+                if handle == INVALID_HANDLE_VALUE {
                     break;
                 }
-            } else {
-                unsafe {
-                    CloseHandle(handle);
+                let connected = unsafe {
+                    ConnectNamedPipe(handle, null_mut()) != 0
+                        || GetLastError() == ERROR_PIPE_CONNECTED
+                };
+                if connected {
+                    let should_stop = handle_client(handle, &session_token, &translations);
+                    unsafe {
+                        DisconnectNamedPipe(handle);
+                        CloseHandle(handle);
+                    }
+                    if should_stop {
+                        break;
+                    }
+                } else {
+                    unsafe {
+                        CloseHandle(handle);
+                    }
                 }
             }
+            zeroize_translations(&mut translations);
+            session_token.zeroize();
         });
         Ok(ProviderHandle {
             pipe_name,
