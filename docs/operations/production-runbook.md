@@ -162,6 +162,20 @@ The launcher never trusts the React layer for update security. Native code verif
 
 Run in a staging environment with real PostgreSQL and S3-compatible storage:
 
+The scripted version is:
+
+```powershell
+$env:LUMATL_STAGING_API_URL = "https://staging-api.example.com"
+$env:LUMATL_STAGING_EMAIL = "staging-admin@example.com"
+$env:LUMATL_STAGING_PASSWORD = "<staging-password>"
+$env:LUMATL_STAGING_GAME_ID = "game-title"
+$env:LUMATL_STAGING_GAME_VERSION = "3"
+pnpm --filter @lumatl/staging-smoke build
+pnpm --filter @lumatl/staging-smoke smoke
+```
+
+The script intentionally fails when any required environment variable is missing. It creates a short-lived launch session and checks that provider-grant replay is rejected.
+
 - apply migrations from an empty database;
 - restart API and confirm migration checksum idempotency;
 - create super-admin and partner accounts;

@@ -1,0 +1,10 @@
+{
+  "name": "@lumatl/staging-smoke",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "smoke": "node dist/tools/staging-smoke/src/index.js"
+  }
+}

@@ -1,0 +1,114 @@
+type JsonObject = Record<string, unknown>;
+
+export {};
+
+const apiBase = process.env.LUMATL_STAGING_API_URL?.replace(/\/+$/, "");
+const email = process.env.LUMATL_STAGING_EMAIL;
+const password = process.env.LUMATL_STAGING_PASSWORD;
+const gameId = process.env.LUMATL_STAGING_GAME_ID;
+const gameVersion = process.env.LUMATL_STAGING_GAME_VERSION;
+const expectedReleaseId = process.env.LUMATL_STAGING_EXPECT_RELEASE_ID;
+const deviceFingerprint = process.env.LUMATL_STAGING_DEVICE_FINGERPRINT ?? `staging-smoke-${Date.now()}`;
+
+function required(name: string, value: string | undefined): string {
+  if (!value) throw new Error(`missing ${name}; staging smoke is intentionally not run without explicit environment configuration`);
+  return value;
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<{ status: number; body: T }> {
+  const response = await fetch(`${required("LUMATL_STAGING_API_URL", apiBase)}${path}`, {
+    ...options,
+    headers: { "content-type": "application/json", ...(options.headers ?? {}) },
+  });
+  const body = await response.json().catch(() => ({})) as T;
+  return { status: response.status, body };
+}
+
+function assertStatus<T>(result: { status: number; body: T }, expected: number, label: string): T {
+  if (result.status !== expected) throw new Error(`${label}: expected HTTP ${expected}, received ${result.status}: ${JSON.stringify(result.body)}`);
+  return result.body;
+}
+
+try {
+  const health = await request<JsonObject>("/health");
+  assertStatus(health, 200, "health");
+  const ready = await request<JsonObject>("/ready");
+  assertStatus(ready, 200, "readiness");
+
+  const credentials = assertStatus(await request<JsonObject>("/auth/login", {
+    method: "POST",
+    body: JSON.stringify({
+      email: required("LUMATL_STAGING_EMAIL", email),
+      password: required("LUMATL_STAGING_PASSWORD", password),
+      device_name: "LumaTL staging smoke",
+      device_fingerprint: deviceFingerprint,
+    }),
+  }), 200, "login");
+  const accessToken = String(credentials.access_token);
+  const refreshToken = String(credentials.refresh_token);
+  const device = credentials.device as JsonObject;
+  if (!accessToken || !refreshToken || !device?.id) throw new Error("login response did not contain access token, refresh token, and device id");
+
+  const refreshed = assertStatus(await request<JsonObject>("/auth/refresh", {
+    method: "POST",
+    body: JSON.stringify({ refresh_token: refreshToken }),
+  }), 200, "refresh");
+  if (!refreshed.access_token) throw new Error("refresh response did not contain an access token");
+
+  const catalog = assertStatus(await request<JsonObject>("/catalog", {
+    headers: { authorization: `Bearer ${accessToken}` },
+  }), 200, "catalog");
+  if (!(catalog.games instanceof Array)) throw new Error("catalog response did not contain games");
+
+  const selection = assertStatus(await request<JsonObject>(`/games/${encodeURIComponent(required("LUMATL_STAGING_GAME_ID", gameId))}/translation?version=${encodeURIComponent(required("LUMATL_STAGING_GAME_VERSION", gameVersion))}`, {
+    headers: { authorization: `Bearer ${accessToken}` },
+  }), 200, "exact-version selection");
+  const selected = (selection.selection as JsonObject | undefined)?.release as JsonObject | null | undefined;
+  if (!selected) throw new Error(`exact-version selection returned no release: ${JSON.stringify(selection.selection)}`);
+  if (expectedReleaseId && selected.id !== expectedReleaseId) throw new Error(`expected release ${expectedReleaseId}, received ${String(selected.id)}`);
+
+  const launch = assertStatus(await request<JsonObject>("/launch-sessions", {
+    method: "POST",
+    headers: { authorization: `Bearer ${accessToken}` },
+    body: JSON.stringify({
+      game_id: gameId,
+      game_version: gameVersion,
+      device_id: device.id,
+      launcher_version: "0.1.0",
+      adapter_id: "renpy-memory-provider",
+      adapter_version: "1.0.0",
+    }),
+  }), 201, "launch session");
+  const session = launch.session as JsonObject;
+  if (!session?.id) throw new Error("launch response did not contain a session id");
+
+  const grant = assertStatus(await request<JsonObject>(`/launch-sessions/${encodeURIComponent(String(session.id))}/provider-grant`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${accessToken}` },
+  }), 200, "provider grant");
+  if (!grant.provider_session_token || !grant.provider_artifact) throw new Error("provider grant did not contain an ephemeral token and artifact");
+
+  const replay = await request<JsonObject>(`/launch-sessions/${encodeURIComponent(String(session.id))}/provider-grant`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${accessToken}` },
+  });
+  assertStatus(replay, 409, "provider grant replay");
+
+  assertStatus(await request<JsonObject>("/auth/logout", {
+    method: "POST",
+    headers: { authorization: `Bearer ${accessToken}` },
+    body: JSON.stringify({ refresh_token: refreshToken }),
+  }), 200, "logout");
+
+  console.log(JSON.stringify({
+    ok: true,
+    game_id: gameId,
+    game_version: gameVersion,
+    release_id: selected.id,
+    launch_session_id: session.id,
+    replay_rejected: true,
+  }, null, 2));
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error);
+  process.exitCode = 1;
+}

@@ -109,6 +109,8 @@ The private signing key must remain outside the repository and be controlled by 
 
 Operational deployment, backup/restore, KMS rotation, signed launcher release, and staging smoke procedures are documented in [`docs/operations/production-runbook.md`](docs/operations/production-runbook.md). The Windows CI quality gate is defined in [`.github/workflows/quality.yml`](.github/workflows/quality.yml).
 
+The live staging smoke runner is `@lumatl/staging-smoke`. Set `LUMATL_STAGING_API_URL`, `LUMATL_STAGING_EMAIL`, `LUMATL_STAGING_PASSWORD`, `LUMATL_STAGING_GAME_ID`, and `LUMATL_STAGING_GAME_VERSION`, then run `pnpm --filter @lumatl/staging-smoke build` followed by `pnpm --filter @lumatl/staging-smoke smoke`.
+
 Publishers can prepare a version-specific encrypted package with the package builder:
 
 ```powershell

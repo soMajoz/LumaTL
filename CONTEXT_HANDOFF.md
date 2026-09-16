@@ -48,6 +48,7 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 - Approval requests for publish, withdraw, archive, and restore.
 - Archive snapshots and super-admin-only purge with audit event.
 - Dynamic catalog games/categories and server-driven adapter metadata.
+- Scoped staff catalog workspace for publisher/translator/reviewer accounts.
 - Required game identity rules: expected executable names and required relative marker files.
 - Game sources with publisher proposal and admin approval.
 - Bug reports with exact game version/release, diagnostic consent, title-routed notifications.
@@ -68,6 +69,7 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 - Per-release data encryption keys.
 - Local envelope wrapping or AWS KMS envelope encryption.
 - S3/R2/MinIO-compatible repository with server-side AES256 or AWS KMS encryption.
+- Artifact upload body/ciphertext size limits and strict canonical base64url decoding.
 - KMS rewrap endpoint for existing artifact envelopes.
 - One-time per-launch ephemeral re-encryption grant and short-lived provider token.
 - Native-only provider grant; raw provider token is not returned through React launch-session response.
@@ -96,6 +98,8 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 - Admin panel login with refresh-token support.
 - Live release, approval, bug-report, notification, archive, catalog, and partner views.
 - Encrypted artifact upload form.
+- `tools/package-builder` CLI that creates exact-version encrypted/signed package outputs from a translation JSON table.
+- `tools/staging-smoke` explicit-environment live API smoke runner for staging PostgreSQL/S3 deployments.
 - Partner creation, role management, role-specific title scope management.
 - Title identity-rule editor.
 - Super-admin archive purge action.
@@ -164,7 +168,8 @@ POST /chat/threads/:id/messages
 
 Latest local verification:
 
-- `pnpm test`: 29 test files, 104 tests passed.
+- `pnpm test`: 32 test files, 108 tests passed.
+- Current post-checkpoint target after package publishing/staff workspace changes: 32 test files, 108 tests passed.
 - `pnpm typecheck`: passed.
 - `pnpm build`: API, admin panel, website, desktop, package-builder, and Ren'Py inspector passed.
 - `cargo fmt --manifest-path apps/desktop-loader/src-tauri/Cargo.toml -- --check`: passed.
@@ -173,6 +178,8 @@ Latest local verification:
 - `git diff --check`: passed at the last clean checkpoint.
 
 The repository has a Windows CI workflow at `.github/workflows/quality.yml`.
+
+The staging smoke runner compiles as part of the workspace build and intentionally refuses to run without explicit `LUMATL_STAGING_*` variables.
 
 ## Remaining production gates
 
