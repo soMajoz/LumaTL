@@ -1,4 +1,5 @@
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::collections::hash_map::DefaultHasher;
 use std::env;
 use std::fs;
@@ -136,16 +137,32 @@ fn fingerprint(path: &Path) -> Option<String> {
     let game_dir = path.join("game");
     for entry in fs::read_dir(&game_dir).ok()?.flatten() {
         let metadata = entry.metadata().ok()?;
+        let kind = if metadata.is_file() {
+            metadata.len().to_string()
+        } else {
+            "dir".to_string()
+        };
         entries.push(format!(
-            "{}:{}",
+            "game/{}:{}",
             entry.file_name().to_string_lossy(),
-            metadata.len()
+            kind
         ));
     }
+    for executable in executables(path) {
+        let executable_path = PathBuf::from(&executable);
+        let metadata = executable_path.metadata().ok()?;
+        let relative = executable_path
+            .strip_prefix(path)
+            .ok()?
+            .to_string_lossy()
+            .replace('\\', "/");
+        entries.push(format!("{}:{}", relative, metadata.len()));
+    }
     entries.sort();
-    let mut hasher = DefaultHasher::new();
-    entries.join("\n").hash(&mut hasher);
-    Some(format!("{:016x}", hasher.finish()))
+    Some(format!(
+        "{:x}",
+        Sha256::digest(entries.join("\n").as_bytes())
+    ))
 }
 
 fn executables(path: &Path) -> Vec<String> {

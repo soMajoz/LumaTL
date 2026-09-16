@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { normalizeGameVersion, type GameIdentityRules } from "@lumatl/shared-types";
 
 export type RenpyInspection = {
@@ -39,9 +39,9 @@ function calculateFingerprint(gameRoot: string, gameDirectory: string, executabl
     const entries = [
       ...readdirSync(gameDirectory, { withFileTypes: true }).map((entry) => {
         const path = join(gameDirectory, entry.name);
-        return `${join("game", entry.name)}:${entry.isFile() ? statSync(path).size : "dir"}`;
+        return `game/${entry.name}:${entry.isFile() ? statSync(path).size : "dir"}`;
       }),
-      ...executables.map((path) => `${path.slice(gameRoot.length + 1)}:${statSync(path).size}`),
+      ...executables.map((path) => `${relative(gameRoot, path).replaceAll("\\", "/")}:${statSync(path).size}`),
     ].sort();
     return createHash("sha256").update(entries.join("\n")).digest("hex");
   } catch {

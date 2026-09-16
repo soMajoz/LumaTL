@@ -55,6 +55,11 @@ describe("Ren'Py adapter", () => {
     expect(inspectRenpyGame(root).valid).toBe(true);
   });
 
+  it("uses a stable SHA-256 fingerprint format", () => {
+    const fixture = join(process.cwd(), "tests", "fixtures", "renpy-game");
+    expect(inspectRenpyGame(fixture).fingerprint).toMatch(/^[a-f0-9]{64}$/);
+  });
+
   it("does not scan beyond the supplied discovery roots and detects the game version", () => {
     const root = mkdtempSync(join(tmpdir(), "lumatl-discovery-"));
     const gameRoot = join(root, "Aurora Letters");
