@@ -10,7 +10,8 @@ type Notification = { user_id: string; kind: string; game_id: string; report_id:
 type CatalogGame = { id: string; title: string; slug: string; engine?: string };
 type ReleaseArchive = { id: string; release_id: string; archived_by: string; archived_at: string; reason?: string };
 type AdminUser = { roles: string[] };
-type PartnerUser = { id: string; email: string; roles: string[]; assigned_game_ids: string[]; subscription_tier: string; subscription_status: string };
+type PartnerScope = { game_id: string; role: "translator" | "publisher" | "reviewer" };
+type PartnerUser = { id: string; email: string; roles: string[]; assigned_game_ids: string[]; title_scopes: PartnerScope[]; subscription_tier: string; subscription_status: string };
 
 const apiBase = process.env.NEXT_PUBLIC_LUMATL_API_URL ?? "http://127.0.0.1:4317";
 
@@ -136,9 +137,10 @@ export default function Admin() {
   };
   const toggleScope = async (partner: PartnerUser, gameId: string, role: string) => {
     if (!token || (!user.roles.includes("admin") && !user.roles.includes("super_admin"))) return;
+    const active = partner.title_scopes.some((scope) => scope.game_id === gameId && scope.role === role);
     await request(`/admin/users/${partner.id}/title-scopes/${gameId}`, token, {
       method: "PATCH",
-      body: JSON.stringify({ role, enabled: !partner.assigned_game_ids.includes(gameId) }),
+      body: JSON.stringify({ role, enabled: !active }),
     });
     await reload();
   };
@@ -230,7 +232,7 @@ export default function Admin() {
           </section>
           <section className="approval-section"><div className="table-heading"><div><h3>Partner access</h3><span>Roles and title scopes are auditable and reversible</span></div><div><Users size={18} />{(user.roles.includes("admin") || user.roles.includes("super_admin")) && <button className="filter-button" onClick={() => setPartnerFormOpen((open) => !open)}><Plus size={12} />Partner</button>}</div></div>
             {partnerFormOpen && <form className="partner-form" onSubmit={createPartner}><input required type="email" value={partnerForm.email} onChange={(event) => setPartnerForm({ ...partnerForm, email: event.target.value })} placeholder="partner@example.com" /><input required minLength={8} type="password" value={partnerForm.password} onChange={(event) => setPartnerForm({ ...partnerForm, password: event.target.value })} placeholder="Temporary password" /><select value={partnerForm.role} onChange={(event) => setPartnerForm({ ...partnerForm, role: event.target.value })}><option value="publisher">Publisher</option><option value="translator">Translator</option><option value="reviewer">Reviewer</option></select><select value={partnerForm.tier} onChange={(event) => setPartnerForm({ ...partnerForm, tier: event.target.value })}><option value="free">Free</option><option value="vip">VIP</option><option value="premium">Premium</option></select><button className="create-button" type="submit">Create partner</button></form>}
-            {partners.filter((partner) => partner.roles.some((role) => ["translator", "publisher", "reviewer"].includes(role))).map((partner) => <div className="approval-row" key={partner.id}><span><b>{partner.email}</b><small>{partner.roles.join(", ")} · {partner.assigned_game_ids.length} assigned title(s)</small></span><div className="partner-actions">{user.roles.includes("super_admin") && <button className="filter-button" onClick={() => void toggleRole(partner, "reviewer")}>{partner.roles.includes("reviewer") ? "Revoke reviewer" : "Grant reviewer"}</button>}{games.slice(0, 3).map((game) => <button className="filter-button" key={game.id} onClick={() => void toggleScope(partner, game.id, partner.roles.includes("translator") ? "translator" : "publisher")}>{partner.assigned_game_ids.includes(game.id) ? `Revoke ${game.title}` : `Assign ${game.title}`}</button>)}</div></div>)}
+            {partners.filter((partner) => partner.roles.some((role) => ["translator", "publisher", "reviewer"].includes(role))).map((partner) => <div className="approval-row" key={partner.id}><span><b>{partner.email}</b><small>{partner.roles.join(", ")} · {partner.title_scopes.length} role-specific scope(s)</small></span><div className="partner-actions">{user.roles.includes("super_admin") && <button className="filter-button" onClick={() => void toggleRole(partner, "reviewer")}>{partner.roles.includes("reviewer") ? "Revoke reviewer" : "Grant reviewer"}</button>}{games.slice(0, 3).map((game) => <span className="scope-group" key={game.id}><small>{game.title}</small>{(["publisher", "translator", "reviewer"] as const).map((role) => { const active = partner.title_scopes.some((scope) => scope.game_id === game.id && scope.role === role); return <button className="filter-button" key={`${game.id}-${role}`} onClick={() => void toggleScope(partner, game.id, role)}>{active ? `Revoke ${role}` : `Assign ${role}`}</button>; })}</span>)}</div></div>)}
             {!partners.some((partner) => partner.roles.some((role) => ["translator", "publisher", "reviewer"].includes(role))) && <p className="empty-state">No assigned partner accounts.</p>}
           </section>
         </div>

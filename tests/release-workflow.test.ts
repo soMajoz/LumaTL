@@ -41,6 +41,19 @@ describe("release approval policy", () => {
     })).toEqual({ ok: false, code: "title_scope_denied" });
   });
 
+  it("does not treat a translator-only scope as publisher authority", () => {
+    expect(authorizeReleaseAction({
+      action: "submit_for_review",
+      release: draftRelease,
+      actor: {
+        user_id: "partner-1",
+        roles: ["publisher"],
+        assigned_game_ids: ["game-aurora"],
+        title_scopes: [{ game_id: "game-aurora", role: "translator" }],
+      },
+    })).toEqual({ ok: false, code: "title_scope_denied" });
+  });
+
   it("does not let a publisher publish or withdraw directly", () => {
     const actor = { user_id: "publisher-1", roles: ["publisher"] as const, assigned_game_ids: ["game-aurora"] };
     expect(authorizeReleaseAction({ action: "publish", release: approvedRelease, actor })).toEqual({

@@ -27,14 +27,14 @@ export async function loadAuthStore(client: AuthRepositoryClient, store: AuthSto
     `),
     client.query("SELECT user_id, role FROM user_roles ORDER BY user_id, role"),
     client.query(`
-      SELECT publisher_id AS user_id, game_id
-        FROM publisher_title_scopes
-       WHERE status = 'active'
-      UNION
-      SELECT user_id, game_id
+      SELECT user_id, game_id, role
         FROM staff_title_scopes
        WHERE status = 'active'
-       ORDER BY user_id, game_id
+      UNION
+      SELECT publisher_id AS user_id, game_id, 'publisher' AS role
+        FROM publisher_title_scopes
+       WHERE status = 'active'
+       ORDER BY user_id, game_id, role
     `),
     client.query("SELECT id, user_id, name, fingerprint, status, first_seen_at, last_seen_at FROM devices"),
     client.query("SELECT token_hash, user_id, device_id, expires_at FROM refresh_tokens WHERE revoked_at IS NULL"),
@@ -49,9 +49,18 @@ export async function loadAuthStore(client: AuthRepositoryClient, store: AuthSto
     rolesByUser.get(String(row.user_id))!.push(role);
   }
   const gamesByPublisher = new Map<string, string[]>();
+  const titleScopesByUser = new Map<string, Array<import("@lumatl/shared-types").StaffTitleScope>>();
   for (const row of scopes.rows) {
-    if (!gamesByPublisher.has(String(row.user_id))) gamesByPublisher.set(String(row.user_id), []);
-    gamesByPublisher.get(String(row.user_id))!.push(String(row.game_id));
+    const userId = String(row.user_id);
+    const gameId = String(row.game_id);
+    if (!gamesByPublisher.has(userId)) gamesByPublisher.set(userId, []);
+    if (!gamesByPublisher.get(userId)!.includes(gameId)) gamesByPublisher.get(userId)!.push(gameId);
+    const role = (row.role ?? "publisher") as import("@lumatl/shared-types").StaffTitleRole;
+    const scopesForUser = titleScopesByUser.get(userId) ?? [];
+    if (!scopesForUser.some((scope) => scope.game_id === gameId && scope.role === role)) {
+      scopesForUser.push({ game_id: gameId, role });
+    }
+    titleScopesByUser.set(userId, scopesForUser);
   }
 
   store.users.clear();
@@ -66,6 +75,7 @@ export async function loadAuthStore(client: AuthRepositoryClient, store: AuthSto
       subscription_ends_at: row.ends_at ? new Date(String(row.ends_at)).toISOString() : undefined,
       roles: rolesByUser.get(id) ?? ["customer"],
       assigned_game_ids: gamesByPublisher.get(id) ?? [],
+      title_scopes: titleScopesByUser.get(id) ?? [],
     };
     store.users.set(id, user);
   }

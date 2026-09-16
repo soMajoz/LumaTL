@@ -167,6 +167,7 @@ export function createAuthStore(): AuthStore {
     subscription_status: "active",
     roles: ["publisher"],
     assigned_game_ids: ["game-aurora"],
+    title_scopes: [{ game_id: "game-aurora", role: "publisher" }],
   };
   const translator: AuthUserRecord = {
     id: "translator-aurora",
@@ -176,6 +177,7 @@ export function createAuthStore(): AuthStore {
     subscription_status: "active",
     roles: ["translator"],
     assigned_game_ids: ["game-aurora"],
+    title_scopes: [{ game_id: "game-aurora", role: "translator" }],
   };
   return {
     users: new Map([[user.id, user], [admin.id, admin], [superAdmin.id, superAdmin], [publisher.id, publisher], [translator.id, translator]]),
@@ -198,6 +200,7 @@ export function createUserRecord(input: CreateUserInput, id = `user-${randomUUID
     subscription_status: "active",
     roles: [input.role],
     assigned_game_ids: [],
+    title_scopes: [],
   };
 }
 

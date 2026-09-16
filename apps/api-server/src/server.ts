@@ -220,13 +220,40 @@ app.addHook("onRequest", async (request, reply) => {
 });
 
 function actorFor(auth: NonNullable<ReturnType<typeof authenticatedRequest>>): ReleaseWorkflowActor {
-  return { user_id: auth.user.id, roles: auth.user.roles, assigned_game_ids: auth.user.assigned_game_ids };
+  return {
+    user_id: auth.user.id,
+    roles: auth.user.roles,
+    assigned_game_ids: auth.user.assigned_game_ids,
+    title_scopes: auth.user.title_scopes,
+  };
 }
 
 function staffAssignments() {
-  return [...authStore.users.values()].flatMap((user) =>
-    user.assigned_game_ids.map((game_id) => ({ user_id: user.id, game_id, roles: user.roles })),
-  );
+  return [...authStore.users.values()].flatMap((user) => {
+    if (user.title_scopes?.length) {
+      return user.title_scopes.map((scope) => ({
+        user_id: user.id,
+        game_id: scope.game_id,
+        roles: [scope.role] as readonly SystemRole[],
+      }));
+    }
+    return user.assigned_game_ids.map((game_id) => ({
+      user_id: user.id,
+      game_id,
+      roles: user.roles,
+    }));
+  });
+}
+
+function hasActiveTitleScope(
+  user: { roles: readonly SystemRole[]; assigned_game_ids: readonly string[]; title_scopes?: readonly import("@lumatl/shared-types").StaffTitleScope[] },
+  gameId: string,
+  role: import("@lumatl/shared-types").StaffTitleRole,
+): boolean {
+  if (!user.roles.includes(role)) return false;
+  return user.title_scopes?.length
+    ? user.title_scopes.some((scope) => scope.game_id === gameId && scope.role === role)
+    : user.assigned_game_ids.includes(gameId);
 }
 
 function releaseStatusCode(code: string): number {
@@ -523,6 +550,7 @@ app.get("/admin/users", async (request, reply) => {
       email: user.email,
       roles: user.roles,
       assigned_game_ids: user.assigned_game_ids,
+      title_scopes: user.title_scopes ?? [],
       subscription_tier: user.subscription_tier,
       subscription_status: user.subscription_status,
     })),
@@ -543,7 +571,7 @@ app.post("/admin/users", async (request, reply) => {
   if (persistencePool) await insertUser(persistencePool, user);
   authStore.users.set(user.id, user);
   await recordAudit(auth.user.id, "user_created", "user", user.id, { role, subscription_tier: tier });
-  return reply.code(201).send({ user: { id: user.id, email: user.email, roles: user.roles, subscription_tier: user.subscription_tier, assigned_game_ids: [] } });
+  return reply.code(201).send({ user: { id: user.id, email: user.email, roles: user.roles, subscription_tier: user.subscription_tier, assigned_game_ids: [], title_scopes: [] } });
 });
 app.patch("/admin/users/:id/roles/:role", async (request, reply) => {
   const auth = authenticatedRequest(request);
@@ -561,7 +589,7 @@ app.patch("/admin/users/:id/roles/:role", async (request, reply) => {
   const roles = enabled ? [...new Set([...user.roles, role])] : user.roles.filter((candidate) => candidate !== role);
   authStore.users.set(id, { ...user, roles });
   await recordAudit(auth.user.id, enabled ? "user_role_granted" : "user_role_revoked", "user", id, { role });
-  return { user: { id, email: user.email, roles, assigned_game_ids: user.assigned_game_ids } };
+  return { user: { id, email: user.email, roles, assigned_game_ids: user.assigned_game_ids, title_scopes: user.title_scopes ?? [] } };
 });
 app.patch("/admin/users/:id/title-scopes/:gameId", async (request, reply) => {
   const auth = authenticatedRequest(request);
@@ -574,10 +602,14 @@ app.patch("/admin/users/:id/title-scopes/:gameId", async (request, reply) => {
   if (!catalogStore.games.has(gameId) || typeof enabled !== "boolean" || !["translator", "publisher", "reviewer"].includes(role)) return reply.code(400).send({ error: "valid game, staff role and enabled flag are required" });
   if (persistencePool) await setTitleScope(persistencePool, id, gameId, role as "translator" | "publisher" | "reviewer", enabled);
   const user = authStore.users.get(id)!;
-  const assigned_game_ids = enabled ? [...new Set([...user.assigned_game_ids, gameId])] : user.assigned_game_ids.filter((candidate) => candidate !== gameId);
-  authStore.users.set(id, { ...user, assigned_game_ids });
+  const titleScopes = user.title_scopes ?? [];
+  const nextScopes = enabled
+    ? [...titleScopes.filter((scope) => scope.game_id !== gameId || scope.role !== role), { game_id: gameId, role: role as import("@lumatl/shared-types").StaffTitleRole }]
+    : titleScopes.filter((scope) => !(scope.game_id === gameId && scope.role === role));
+  const assigned_game_ids = [...new Set(nextScopes.map((scope) => scope.game_id))];
+  authStore.users.set(id, { ...user, assigned_game_ids, title_scopes: nextScopes });
   await recordAudit(auth.user.id, enabled ? "title_scope_granted" : "title_scope_revoked", "user", id, { game_id: gameId, role });
-  return { user: { id, email: user.email, roles: user.roles, assigned_game_ids } };
+  return { user: { id, email: user.email, roles: user.roles, assigned_game_ids, title_scopes: nextScopes } };
 });
 app.post("/admin/categories", async (request, reply) => {
   const auth = authenticatedRequest(request);
@@ -656,7 +688,7 @@ app.post("/games/:id/releases", async (request, reply) => {
   if (!findEngineAdapter(game.engine, game.adapter_id)) return reply.code(409).send({ error: "engine_adapter_unavailable" });
   const isAdmin = auth.user.roles.includes("admin") || auth.user.roles.includes("super_admin");
   const isPublisher = auth.user.roles.includes("publisher");
-  if (!isAdmin && (!isPublisher || !auth.user.assigned_game_ids.includes(gameId))) return reply.code(403).send({ error: "title_scope_denied" });
+  if (!isAdmin && (!isPublisher || !hasActiveTitleScope(auth.user, gameId, "publisher"))) return reply.code(403).send({ error: "title_scope_denied" });
   const body = (request.body ?? {}) as Partial<{ compatibility: ReleaseCompatibility; translation_version: string; package_id: string; tier: string }>;
   const compatibility = body.compatibility;
   const validCompatibility = compatibility && ((compatibility.kind === "exact" && Boolean(compatibility.game_version?.trim())) || (compatibility.kind === "fingerprint" && Boolean(compatibility.value?.trim())));
@@ -691,7 +723,7 @@ app.post("/releases/:id/artifact", async (request, reply) => {
   if (!release) return reply.code(404).send({ error: "release_not_found" });
   const isAdmin = auth.user.roles.includes("admin") || auth.user.roles.includes("super_admin");
   const isPublisher = auth.user.roles.includes("publisher");
-  if (!isAdmin && (!isPublisher || !auth.user.assigned_game_ids.includes(release.game_id))) return reply.code(403).send({ error: "title_scope_denied" });
+  if (!isAdmin && (!isPublisher || !hasActiveTitleScope(auth.user, release.game_id, "publisher"))) return reply.code(403).send({ error: "title_scope_denied" });
   if (await artifactRepository.get(release.package_id)) return reply.code(409).send({ error: "artifact_already_exists" });
   const body = (request.body ?? {}) as Partial<{ manifest: TranslationRelease["compatibility"] & Record<string, unknown>; ciphertext_base64: string; data_key_base64: string }>;
   const manifest = body.manifest as Parameters<typeof validateUploadedArtifact>[0]["manifest"] | undefined;
@@ -833,7 +865,7 @@ app.post("/games/:id/sources", async (request, reply) => {
   if (!catalogStore.games.has(gameId)) return reply.code(404).send({ error: "game not found" });
   const isAdmin = auth.user.roles.includes("admin") || auth.user.roles.includes("super_admin");
   const isPublisher = auth.user.roles.includes("publisher");
-  if (!isAdmin && (!isPublisher || !auth.user.assigned_game_ids.includes(gameId))) {
+  if (!isAdmin && (!isPublisher || !hasActiveTitleScope(auth.user, gameId, "publisher"))) {
     return reply.code(403).send({ error: "title_scope_denied" });
   }
   const body = (request.body ?? {}) as Partial<{ type: string; display_name: string; url: string; description: string }>;
@@ -934,7 +966,7 @@ app.get("/admin/bug-reports", async (request, reply) => {
 app.get("/chat/spaces", async (request, reply) => {
   const auth = authenticatedRequest(request);
   if (!auth) return reply.code(401).send({ error: "authentication_required" });
-  const actor = { user_id: auth.user.id, roles: auth.user.roles, assigned_game_ids: auth.user.assigned_game_ids };
+  const actor = actorFor(auth);
   return {
     spaces: visibleChatSpaces(actor).map((space) => ({ space, permissions: chatPermissions(actor, space) })),
   };

@@ -106,6 +106,14 @@ export const systemRoles = [
 ] as const;
 export type SystemRole = (typeof systemRoles)[number];
 
+export const staffTitleRoles = ["translator", "publisher", "reviewer"] as const;
+export type StaffTitleRole = (typeof staffTitleRoles)[number];
+
+export type StaffTitleScope = {
+  game_id: string;
+  role: StaffTitleRole;
+};
+
 export const approvalRequestKinds = ["publish", "withdraw", "archive", "restore"] as const;
 export type ApprovalRequestKind = (typeof approvalRequestKinds)[number];
 
@@ -116,6 +124,7 @@ export type ReleaseWorkflowActor = {
   user_id: string;
   roles: readonly SystemRole[];
   assigned_game_ids: readonly string[];
+  title_scopes?: readonly StaffTitleScope[];
 };
 
 export type ReleaseApprovalRequest = {
@@ -162,6 +171,7 @@ export type AuthenticatedUser = {
   subscription_ends_at?: string;
   roles: readonly SystemRole[];
   assigned_game_ids: readonly string[];
+  title_scopes?: readonly StaffTitleScope[];
 };
 
 export type DeviceRecord = {
@@ -325,6 +335,12 @@ function isTitleStaff(actor: ReleaseWorkflowActor): boolean {
   return actor.roles.includes("publisher") || actor.roles.includes("translator") || actor.roles.includes("reviewer");
 }
 
+function hasAnyTitleScope(actor: ReleaseWorkflowActor, gameId: string): boolean {
+  return actor.title_scopes?.length
+    ? actor.title_scopes.some((scope) => scope.game_id === gameId)
+    : actor.assigned_game_ids.includes(gameId);
+}
+
 export function chatPermissions(actor: ReleaseWorkflowActor, space: ChatSpace, thread?: ChatThread): ChatPermissions {
   if (isAdmin(actor)) return { can_read: true, can_write: true, can_moderate: true };
   if (actor.roles.includes("moderator")) {
@@ -335,7 +351,7 @@ export function chatPermissions(actor: ReleaseWorkflowActor, space: ChatSpace, t
   if (isTitleStaff(actor)) {
     if (space === "publishers") return { can_read: true, can_write: true, can_moderate: false };
     if (space === "users" && thread?.visibility === "public") {
-      const canWrite = !thread.game_id || actor.assigned_game_ids.includes(thread.game_id);
+      const canWrite = !thread.game_id || hasAnyTitleScope(actor, thread.game_id);
       return { can_read: true, can_write: canWrite, can_moderate: false };
     }
     return { can_read: false, can_write: false, can_moderate: false };
@@ -374,8 +390,12 @@ function hasApprovalRole(actor: ReleaseWorkflowActor): boolean {
   return hasRole(actor, "admin") || hasRole(actor, "super_admin");
 }
 
-function hasTitleScope(actor: ReleaseWorkflowActor, gameId: string): boolean {
-  return hasApprovalRole(actor) || actor.assigned_game_ids.includes(gameId);
+function hasTitleScope(actor: ReleaseWorkflowActor, gameId: string, requiredRole?: StaffTitleRole): boolean {
+  if (hasApprovalRole(actor)) return true;
+  if (actor.title_scopes?.length) {
+    return actor.title_scopes.some((scope) => scope.game_id === gameId && (!requiredRole || scope.role === requiredRole));
+  }
+  return actor.assigned_game_ids.includes(gameId);
 }
 
 function requestedApprovalKind(action: ReleaseWorkflowAction): ApprovalRequestKind | null {
@@ -396,7 +416,7 @@ export function authorizeReleaseAction(input: ReleaseWorkflowInput): ReleaseWork
   const isPublisher = hasRole(actor, "publisher") && !hasApprovalRole(actor);
 
   if (isPublisher) {
-    if (!hasTitleScope(actor, release.game_id)) return { ok: false, code: "title_scope_denied" };
+    if (!hasTitleScope(actor, release.game_id, "publisher")) return { ok: false, code: "title_scope_denied" };
 
     if (action === "submit_for_review") {
       if (!["draft", "uploaded", "validating"].includes(release.status)) return { ok: false, code: "invalid_state_transition" };
