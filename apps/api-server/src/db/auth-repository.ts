@@ -16,7 +16,7 @@ export async function loadAuthStore(client: AuthRepositoryClient, store: AuthSto
              s.tier, s.status, s.ends_at
         FROM users u
         LEFT JOIN LATERAL (
-          SELECT tier, status
+          SELECT tier, status, ends_at
             FROM subscriptions
            WHERE user_id = u.id
            ORDER BY updated_at DESC

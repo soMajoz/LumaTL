@@ -6,9 +6,13 @@ import { insertAuditEvent } from "../apps/api-server/src/db/audit-repository";
 describe("persistent auth and audit repositories", () => {
   it("hydrates users, roles, devices and hashed session state without retaining raw tokens", async () => {
     const store = createAuthStore();
+    let userQuery = "";
     const client: AuthRepositoryClient = {
       async query(text) {
-        if (text.includes("FROM users")) return { rows: [{ id: "user-1", email: "one@example.com", password_hash: "hash", tier: "vip", status: "active" }] };
+        if (text.includes("FROM users")) {
+          userQuery = text;
+          return { rows: [{ id: "user-1", email: "one@example.com", password_hash: "hash", tier: "vip", status: "active", ends_at: "2026-12-01T00:00:00Z" }] };
+        }
         if (text.includes("FROM user_roles")) return { rows: [{ user_id: "user-1", role: "publisher" }] };
         if (text.includes("publisher_title_scopes")) return { rows: [{ user_id: "user-1", game_id: "game-1" }] };
         if (text.includes("FROM devices")) return { rows: [{ id: "device-1", user_id: "user-1", name: "QA", fingerprint: "fp", status: "active", first_seen_at: "2026-01-01T00:00:00Z", last_seen_at: "2026-01-02T00:00:00Z" }] };
@@ -19,7 +23,9 @@ describe("persistent auth and audit repositories", () => {
     };
 
     await loadAuthStore(client, store);
+    expect(userQuery).toContain("SELECT tier, status, ends_at");
     expect(store.users.get("user-1")).toMatchObject({ roles: ["publisher"], assigned_game_ids: ["game-1"], password_hash: "hash" });
+    expect(store.users.get("user-1")?.subscription_ends_at).toBe("2026-12-01T00:00:00.000Z");
     expect(store.refreshTokens.get("hash-token")).toMatchObject({ user_id: "user-1" });
     expect(store.launchSessions.get("launch-1")).toMatchObject({ game_version: "3" });
     expect(store.providerTokenHashes.get("launch-1")).toBe("provider-hash");

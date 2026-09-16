@@ -69,9 +69,15 @@ import { createS3ArtifactRepositoryFromEnv } from "./s3-artifact-repository.js";
 import { validateManifest } from "@lumatl/shared-types";
 import { verifyLoaderUpdateManifest, verifyManifestSignature } from "../../../tools/package-builder/src/index.js";
 import { engineAdapters, findEngineAdapter } from "./adapters.js";
+import { readApiRuntimeConfig } from "./config.js";
 
 const app = Fastify({ logger: true });
-await app.register(cors, { origin: true });
+const runtimeConfig = readApiRuntimeConfig();
+await app.register(cors, {
+  origin: runtimeConfig.allowedOrigins.length > 0
+    ? (origin, callback) => callback(null, !origin || runtimeConfig.allowedOrigins.includes(origin))
+    : true,
+});
 const authStore = createAuthStore();
 const supportStore = createSupportStore();
 const catalogStore = createCatalogStore();
@@ -81,7 +87,7 @@ const archiveStore = new Map<string, TranslationReleaseArchive>();
 const providerArtifactIssued = new Set<string>();
 const installationStore = new Map<string, import("@lumatl/shared-types").GameInstallation>();
 const artifactRepository: TranslationArtifactRepository = createS3ArtifactRepositoryFromEnv() ?? createTranslationArtifactRepository();
-const authSecret = process.env.LUMATL_AUTH_SECRET ?? "lumatl-development-secret-change-me";
+const authSecret = runtimeConfig.authSecret;
 const persistencePool = process.env.DATABASE_URL && process.env.NODE_ENV !== "test" ? createPostgresPool() : null;
 if (
   process.env.NODE_ENV === "test"
