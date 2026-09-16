@@ -16,7 +16,7 @@ This matrix distinguishes repository evidence from checks that require external 
 | Role-specific title scopes | `staff_title_scopes`, scope hydration, publisher authorization regression test, admin scope editor | Verified in repository |
 | Publisher upload with independent approval | release workflow policy and API tests | Verified in repository |
 | Archive instead of publisher deletion, super-admin purge | archive migration, workflow tests, archive UI/API, required purge reason, artifact delete contract | Verified in repository |
-| Dynamic categories/games without launcher update | catalog repository/API tests and server-driven launcher catalog | Verified in repository |
+| Dynamic categories/games without launcher update | catalog repository/API tests, authoritative DB hydration regression, and server-driven launcher catalog | Verified in repository |
 | New engine requires a signed adapter/launcher update | adapter descriptor, production metadata negotiation, native signed updater | Verified in repository; signed production artifact still live-gated |
 | Bug reports routed to title staff | bug report, notification, outbox and API tests | Verified in repository |
 | Approved game sources | source workflow and catalog/support API tests | Verified in repository |

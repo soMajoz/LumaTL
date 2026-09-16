@@ -36,6 +36,7 @@ describe("catalog repository transactions", () => {
       translation_version: "9.0.0",
       identity_rules: { executable_names: ["Production.exe"] },
     });
+    expect(store.games.get("game-aurora")?.genres).toEqual(["Drama"]);
   });
 
   it("inserts a game and category links atomically", async () => {

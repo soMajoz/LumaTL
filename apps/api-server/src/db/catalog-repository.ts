@@ -43,7 +43,7 @@ export async function loadCatalogStore(client: CatalogRepositoryClient, store: C
       engine: row.engine as GameSummary["engine"],
       adapter_id: String(row.adapter_id ?? "renpy-memory-provider"),
       identity_rules: (row.identity_rules ?? {}) as GameSummary["identity_rules"],
-      genres: existing?.genres ?? [],
+      genres: [],
       cover_url: String(row.cover_url ?? ""),
       subscription_tier: row.subscription_tier as SubscriptionTier,
       status: row.status as GameSummary["status"],

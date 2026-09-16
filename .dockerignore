@@ -12,3 +12,10 @@ coverage
 *.log
 *.msi
 *.exe
+.env
+.env.*
+!.env.example
+secrets
+keys
+*.pem
+*.key
