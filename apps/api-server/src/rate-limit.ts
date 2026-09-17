@@ -3,6 +3,10 @@ export type RateLimitDecision = {
   retry_after_seconds: number;
 };
 
+export function actorRateLimitIdentity(userId: string, deviceId: string): string {
+  return `actor:${userId}:${deviceId}`;
+}
+
 type Bucket = {
   started_at: number;
   count: number;

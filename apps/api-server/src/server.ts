@@ -6,6 +6,7 @@ import {
   authenticateAccessToken,
   applySubscriptionEvent,
   closeLaunchSession,
+  createAccessToken,
   createAuthStore,
   createLaunchSession,
   createUserRecord,
@@ -30,6 +31,7 @@ import {
   gameSourceStatuses,
   gameSourceTypes,
   normalizeGameVersion,
+  isValidPackageId,
   releaseStatuses,
   routeBugReportNotifications,
   subscriptionTiers,
@@ -52,10 +54,10 @@ import {
 import { createPostgresPool } from "./db/client.js";
 import { apiMigrations } from "./db/migrations.js";
 import { applyMigrations } from "./db/runner.js";
-import { claimLaunchArtifact, cleanupAuthState, expireLaunchSessions as expireLaunchSessionsInDatabase, expireSubscriptions as expireSubscriptionsInDatabase, insertLaunchSession, insertRefreshToken, insertUser, loadAuthStore, persistSubscriptionEvent, revokeAccessSession as revokeAccessSessionInDatabase, revokeRefreshToken as revokeRefreshTokenInDatabase, setTitleScope, setUserRole, updateLaunchSession, updateProviderTokenHash, upsertDevice } from "./db/auth-repository.js";
+import { claimLaunchArtifact, cleanupAuthState, expireLaunchSessions as expireLaunchSessionsInDatabase, expireSubscriptions as expireSubscriptionsInDatabase, finalizeProviderGrant, insertLaunchSessionWithJournal, insertUser, loadAccessSessionState, loadAuthStore, loadLaunchSessionAccess, loadLoginState, loadRefreshTokenState, persistLogin, persistSubscriptionEvent, rollbackLaunchArtifactClaim, revokeAccessSession as revokeAccessSessionInDatabase, revokeRefreshToken as revokeRefreshTokenInDatabase, setTitleScope, setUserRole } from "./db/auth-repository.js";
 import { cleanupRateLimitWindows, consumePersistentRateLimit } from "./db/rate-limit-repository.js";
 import { insertAuditEvent } from "./db/audit-repository.js";
-import { insertLaunchJournal, loadInstallations, upsertInstallation } from "./db/installation-repository.js";
+import { closeLaunchSessionWithJournal, insertLaunchJournal, loadInstallations, recordActiveLaunchEvent, upsertInstallation } from "./db/installation-repository.js";
 import { insertBugReportWithNotifications, insertChatMessage, insertChatThread, insertSource, loadSupportStore, processNotificationOutbox, updateBugReportStatus, updateSourceStatus } from "./db/support-repository.js";
 import { catalogForTierFromStore, createCatalogStore, insertCategory, insertGameWithCategories, loadCatalogStore, updateGameIdentityRules, updateGameStatus } from "./db/catalog-repository.js";
 import {
@@ -77,8 +79,8 @@ import { validateManifest } from "@lumatl/shared-types";
 import { verifyLoaderUpdateManifest, verifyManifestSignature } from "../../../tools/package-builder/src/index.js";
 import { engineAdapters, findEngineAdapter, negotiateAdapterCompatibility } from "./adapters.js";
 import { readApiRuntimeConfig } from "./config.js";
-import { InMemoryRateLimiter, positiveEnvNumber } from "./rate-limit.js";
-import { createMetrics, recordEvent, recordRequest, recordResponse, renderPrometheus } from "./metrics.js";
+import { actorRateLimitIdentity, InMemoryRateLimiter, positiveEnvNumber } from "./rate-limit.js";
+import { createMetrics, recordEvent, recordJobFailure, recordJobSuccess, recordRequest, recordResponse, renderPrometheus } from "./metrics.js";
 
 const artifactMaxBytes = positiveEnvNumber(process.env, "LUMATL_ARTIFACT_MAX_BYTES", 128 * 1024 * 1024);
 const apiBodyLimit = positiveEnvNumber(process.env, "LUMATL_API_BODY_LIMIT_BYTES", Math.ceil(artifactMaxBytes * 2.5));
@@ -104,7 +106,7 @@ const catalogStore = createCatalogStore();
 const releaseStore = new Map<string, TranslationRelease>(demoTranslationReleases.map((release) => [release.id, { ...release }]));
 const approvalStore = new Map<string, ReleaseApprovalRequest>();
 const archiveStore = new Map<string, TranslationReleaseArchive>();
-const providerArtifactIssued = new Set<string>();
+const providerArtifactIssued = new Map<string, string>();
 const installationStore = new Map<string, import("@lumatl/shared-types").GameInstallation>();
 const artifactRepository: TranslationArtifactRepository = createS3ArtifactRepositoryFromEnv() ?? createTranslationArtifactRepository();
 const authSecret = runtimeConfig.authSecret;
@@ -181,6 +183,8 @@ const inputLimits = {
   translationText: 50_000,
   launcherVersion: 64,
   adapterVersion: 64,
+  adapterReleaseSha256: 64,
+  launchDetailsBytes: 64 * 1024,
 } as const;
 
 function bodyObject(value: unknown): Record<string, unknown> | null {
@@ -209,6 +213,17 @@ function isOptionalBoolean(value: unknown): boolean {
 
 function isOptionalRecord(value: unknown): boolean {
   return value === undefined || bodyObject(value) !== null;
+}
+
+function isOptionalBoundedRecord(value: unknown, maxBytes: number): boolean {
+  if (value === undefined) return true;
+  const object = bodyObject(value);
+  if (!object) return false;
+  try {
+    return Buffer.byteLength(JSON.stringify(object), "utf8") <= maxBytes;
+  } catch {
+    return false;
+  }
 }
 
 function isStringArray(value: unknown, maxItems: number, maxItemLength: number): value is string[] {
@@ -310,9 +325,40 @@ function isKeyEnvelopeInput(value: unknown): value is import("@lumatl/shared-typ
   return envelope.algorithm === "aws-kms" && nonEmptyText(envelope.key_id, inputLimits.kmsKeyId);
 }
 
+function manifestVerificationPublicKey(): string | undefined {
+  const configuredPublicKey = process.env.LUMATL_MANIFEST_PUBLIC_KEY?.trim();
+  return configuredPublicKey?.includes("BEGIN")
+    ? configuredPublicKey
+    : configuredPublicKey
+      ? Buffer.from(configuredPublicKey, "base64").toString("utf8")
+      : undefined;
+}
+
 function authenticatedRequest(request: { headers: Record<string, string | string[] | undefined> }) {
   const token = bearerToken(request);
   return token ? authenticateAccessToken(authStore, token, authSecret) : null;
+}
+
+async function authoritativeAuthenticatedRequest(
+  request: { headers: Record<string, string | string[] | undefined> },
+): Promise<NonNullable<ReturnType<typeof authenticatedRequest>> | null> {
+  const auth = authenticatedRequest(request);
+  if (!auth || !persistencePool) return auth;
+  const state = await loadAccessSessionState(persistencePool, {
+    userId: auth.user.id,
+    deviceId: auth.device.id,
+    sessionId: auth.claims.session_id,
+  });
+  if (!state?.active) return null;
+  const user = {
+    ...auth.user,
+    subscription_tier: state.subscription_tier,
+    subscription_status: state.subscription_status,
+    ...(state.subscription_ends_at ? { subscription_ends_at: state.subscription_ends_at } : { subscription_ends_at: undefined }),
+  };
+  const currentUser = authStore.users.get(user.id);
+  if (currentUser) authStore.users.set(user.id, { ...currentUser, ...user });
+  return { ...auth, user };
 }
 
 function opaqueTokenMatches(token: string, expectedHash: string): boolean {
@@ -321,25 +367,56 @@ function opaqueTokenMatches(token: string, expectedHash: string): boolean {
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
-function launchEventAuthorization(
+function secretMatches(actualValue: unknown, expectedValue: string): boolean {
+  if (typeof actualValue !== "string") return false;
+  const actual = Buffer.from(actualValue);
+  const expected = Buffer.from(expectedValue);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+async function launchEventAuthorization(
   request: { headers: Record<string, string | string[] | undefined> },
   sessionId: string,
-): { user_id: string; session: import("@lumatl/shared-types").LaunchSession } | null {
-  const session = authStore.launchSessions.get(sessionId);
+): Promise<{ user_id: string; session: import("@lumatl/shared-types").LaunchSession } | null> {
+  let session = authStore.launchSessions.get(sessionId);
+  let providerTokenHash = authStore.providerTokenHashes.get(sessionId);
+  if (persistencePool) {
+    const persisted = await loadLaunchSessionAccess(persistencePool, sessionId);
+    if (!persisted) {
+      authStore.launchSessions.delete(sessionId);
+      authStore.providerTokenHashes.delete(sessionId);
+      return null;
+    }
+    session = persisted.session;
+    authStore.launchSessions.set(sessionId, session);
+    if (
+      session.status !== "active"
+      || Date.parse(session.expires_at) <= Date.now()
+    ) {
+      authStore.providerTokenHashes.delete(sessionId);
+      return null;
+    }
+    if (persisted.provider_token_hash) {
+      providerTokenHash = persisted.provider_token_hash;
+      authStore.providerTokenHashes.set(sessionId, persisted.provider_token_hash);
+    } else {
+      providerTokenHash = undefined;
+      authStore.providerTokenHashes.delete(sessionId);
+    }
+  }
   if (!session) return null;
-  const auth = authenticatedRequest(request);
+  const auth = await authoritativeAuthenticatedRequest(request);
   if (auth && session.user_id === auth.user.id && session.device_id === auth.device.id) {
     return { user_id: auth.user.id, session };
   }
   const providerToken = request.headers["x-lumatl-provider-token"];
-  const expectedHash = authStore.providerTokenHashes.get(sessionId);
   if (
     session.status === "active"
     && Date.parse(session.expires_at) > Date.now()
     && typeof providerToken === "string"
     && providerToken.trim()
-    && expectedHash
-    && opaqueTokenMatches(providerToken, expectedHash)
+    && providerTokenHash
+    && opaqueTokenMatches(providerToken, providerTokenHash)
   ) {
     return { user_id: session.user_id, session };
   }
@@ -404,6 +481,30 @@ function rateLimitRule(request: { method: string; url: string }): RateLimitRule 
       identity: "actor",
     };
   }
+  if (method === "POST" && /^\/launch-sessions\/[^/]+\/provider-grant$/.test(path)) {
+    return {
+      scope: "provider-grant",
+      limit: positiveEnvNumber(process.env, "LUMATL_PROVIDER_GRANT_RATE_LIMIT", 10),
+      windowMs: positiveEnvNumber(process.env, "LUMATL_PROVIDER_GRANT_RATE_WINDOW_MS", 60 * 1000),
+      identity: "actor",
+    };
+  }
+  if (method === "POST" && /^\/launch-sessions\/[^/]+\/events$/.test(path)) {
+    return {
+      scope: "launch-event",
+      limit: positiveEnvNumber(process.env, "LUMATL_LAUNCH_EVENT_RATE_LIMIT", 120),
+      windowMs: positiveEnvNumber(process.env, "LUMATL_LAUNCH_EVENT_RATE_WINDOW_MS", 60 * 1000),
+      identity: "actor",
+    };
+  }
+  if (method === "POST" && /^\/launch-sessions\/[^/]+\/close$/.test(path)) {
+    return {
+      scope: "launch-close",
+      limit: positiveEnvNumber(process.env, "LUMATL_LAUNCH_CLOSE_RATE_LIMIT", 30),
+      windowMs: positiveEnvNumber(process.env, "LUMATL_LAUNCH_CLOSE_RATE_WINDOW_MS", 60 * 1000),
+      identity: "actor",
+    };
+  }
   if (method === "POST" && (path === "/chat/threads" || path.endsWith("/messages"))) {
     return {
       scope: "chat-write",
@@ -417,6 +518,8 @@ function rateLimitRule(request: { method: string; url: string }): RateLimitRule 
 
 function requestRateIdentity(request: { ip: string; headers: Record<string, string | string[] | undefined> }, identity: RateLimitRule["identity"]): string {
   if (identity === "ip") return request.ip || "unknown";
+  const auth = authenticatedRequest(request);
+  if (auth) return actorRateLimitIdentity(auth.user.id, auth.device.id);
   const token = bearerToken(request);
   return token ? `actor:${hashOpaqueToken(token)}` : `ip:${request.ip || "unknown"}`;
 }
@@ -546,6 +649,64 @@ async function recordLaunchJournal(sessionId: string, userId: string, stage: imp
   });
 }
 
+async function loadAuthoritativeLaunchSession(sessionId: string): Promise<import("@lumatl/shared-types").LaunchSession | null> {
+  const local = authStore.launchSessions.get(sessionId);
+  if (!persistencePool) return local ?? null;
+  const persisted = await loadLaunchSessionAccess(persistencePool, sessionId);
+  if (!persisted) {
+    authStore.launchSessions.delete(sessionId);
+    authStore.providerTokenHashes.delete(sessionId);
+    return null;
+  }
+  authStore.launchSessions.set(sessionId, persisted.session);
+  if (persisted.provider_token_hash) {
+    authStore.providerTokenHashes.set(sessionId, persisted.provider_token_hash);
+  } else {
+    authStore.providerTokenHashes.delete(sessionId);
+  }
+  return persisted.session;
+}
+
+function syncClosedLaunchSession(sessionId: string, closedAt: string): void {
+  const session = authStore.launchSessions.get(sessionId);
+  if (session) {
+    authStore.launchSessions.set(sessionId, {
+      ...session,
+      status: "closed",
+      expires_at: closedAt,
+    });
+  }
+  authStore.providerTokenHashes.delete(sessionId);
+  providerArtifactIssued.delete(sessionId);
+}
+
+async function artifactExists(packageId: string): Promise<boolean> {
+  try {
+    const record = await artifactRepository.get(packageId);
+    recordJobSuccess(metrics, "artifact_storage");
+    if (!record) return false;
+    record.ciphertext.fill(0);
+    record.data_key.fill(0);
+    return true;
+  } catch (error) {
+    recordJobFailure(metrics, "artifact_storage");
+    throw error;
+  }
+}
+
+async function rollbackArtifactClaim(sessionId: string, issuedAt: string, claimed: boolean, providerTokenHash?: string): Promise<void> {
+  if (providerArtifactIssued.get(sessionId) === issuedAt) providerArtifactIssued.delete(sessionId);
+  if (!providerTokenHash || authStore.providerTokenHashes.get(sessionId) === providerTokenHash) {
+    authStore.providerTokenHashes.delete(sessionId);
+  }
+  if (!persistencePool || !claimed) return;
+  try {
+    await rollbackLaunchArtifactClaim(persistencePool, sessionId, issuedAt);
+  } catch (error) {
+    app.log.error({ error, sessionId }, "could not roll back launch provider state");
+  }
+}
+
 async function reconcileSubscriptionAccess(): Promise<string[]> {
   const now = new Date().toISOString();
   const expiredUserIds = persistencePool
@@ -556,6 +717,7 @@ async function reconcileSubscriptionAccess(): Promise<string[]> {
     if (user) authStore.users.set(userId, { ...user, subscription_status: "cancelled" });
     await recordAudit(null, "subscription_expired", "user", userId, { reconciled_at: now });
   }
+  recordJobSuccess(metrics, "subscription_reconcile");
   return expiredUserIds;
 }
 
@@ -564,6 +726,13 @@ async function runHousekeeping(): Promise<void> {
   const revokedSessionRetentionMs = positiveEnvNumber(process.env, "LUMATL_REVOKED_SESSION_RETENTION_MS", 30 * 24 * 60 * 60 * 1000);
   const rateLimitRetentionMs = positiveEnvNumber(process.env, "LUMATL_RATE_LIMIT_RETENTION_MS", 24 * 60 * 60 * 1000);
   const expiredLaunchSessions = expireLaunchSessionsInMemory(authStore);
+  const now = Date.now();
+  for (const [sessionId] of providerArtifactIssued) {
+    const session = authStore.launchSessions.get(sessionId);
+    if (!session || session.status !== "active" || Date.parse(session.expires_at) <= now) {
+      providerArtifactIssued.delete(sessionId);
+    }
+  }
   const persistedExpiredLaunchSessions = persistencePool
     ? await expireLaunchSessionsInDatabase(persistencePool)
     : 0;
@@ -579,6 +748,7 @@ async function runHousekeeping(): Promise<void> {
       "API housekeeping completed",
     );
   }
+  recordJobSuccess(metrics, "housekeeping");
 }
 
 app.get("/health", async () => ({ ok: true, service: "lumatl-api" }));
@@ -588,15 +758,17 @@ app.get("/ready", async (_request, reply) => {
   }
   try {
     await persistencePool.query("SELECT 1");
+    recordJobSuccess(metrics, "database_readiness");
     return { ok: true, service: "lumatl-api", mode: "persistent", database: "ready" };
   } catch {
+    recordJobFailure(metrics, "database_readiness");
     return reply.code(503).send({ ok: false, service: "lumatl-api", database: "unavailable" });
   }
 });
 app.get("/metrics", async (request, reply) => {
   const configuredToken = runtimeConfig.metricsToken;
   const suppliedToken = request.headers["x-lumatl-metrics-token"];
-  if (configuredToken && (typeof suppliedToken !== "string" || suppliedToken !== configuredToken)) {
+  if (configuredToken && !secretMatches(suppliedToken, configuredToken)) {
     return reply.code(401).send({ error: "metrics_authentication_required" });
   }
   return reply.type("text/plain; version=0.0.4").send(renderPrometheus(metrics));
@@ -612,7 +784,7 @@ app.get("/updates/loader", async (request, reply) => {
   } catch {
     return reply.code(503).send({ error: "loader_update_manifest_invalid" });
   }
-  const configuredPublicKey = process.env.LUMATL_LOADER_UPDATE_PUBLIC_KEY;
+  const configuredPublicKey = process.env.LUMATL_LOADER_UPDATE_PUBLIC_KEY?.trim();
   const publicKey = configuredPublicKey?.includes("BEGIN")
     ? configuredPublicKey
     : configuredPublicKey
@@ -632,6 +804,45 @@ app.post("/auth/login", async (request, reply) => {
   ) {
     return reply.code(400).send({ error: "email, password and device_fingerprint are required" });
   }
+  const loginEmail = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  const loginFingerprint = typeof body.device_fingerprint === "string" ? body.device_fingerprint.trim() : "";
+  const loginUser = [...authStore.users.values()].find((user) => user.email === loginEmail);
+  const previousDevice = loginUser
+    ? [...authStore.devices.values()].find((device) => device.user_id === loginUser.id && device.fingerprint === loginFingerprint)
+    : undefined;
+  if (persistencePool) {
+    const persistedLogin = await loadLoginState(persistencePool, loginEmail);
+    if (
+      !persistedLogin
+      || persistedLogin.subscription_status !== "active"
+      || (persistedLogin.subscription_ends_at !== undefined && Date.parse(persistedLogin.subscription_ends_at) <= Date.now())
+    ) {
+      return reply.code(401).send({ error: "invalid_credentials" });
+    }
+    const persistedUser = authStore.users.get(persistedLogin.user_id);
+    const hydratedUser = {
+      ...(persistedUser ?? {
+        id: persistedLogin.user_id,
+        email: persistedLogin.email,
+        password_hash: persistedLogin.password_hash,
+        roles: persistedLogin.roles,
+        assigned_game_ids: [],
+        title_scopes: persistedLogin.title_scopes,
+        subscription_tier: persistedLogin.subscription_tier,
+        subscription_status: persistedLogin.subscription_status,
+        subscription_ends_at: persistedLogin.subscription_ends_at,
+      }),
+      email: persistedLogin.email,
+      password_hash: persistedLogin.password_hash,
+      roles: persistedLogin.roles,
+      title_scopes: persistedLogin.title_scopes,
+      assigned_game_ids: [...new Set(persistedLogin.title_scopes.map((scope) => scope.game_id))],
+      subscription_tier: persistedLogin.subscription_tier,
+      subscription_status: persistedLogin.subscription_status,
+      subscription_ends_at: persistedLogin.subscription_ends_at,
+    };
+    authStore.users.set(persistedLogin.user_id, hydratedUser);
+  }
   const result = login(authStore, {
     email: body.email.trim(),
     password: body.password,
@@ -640,9 +851,41 @@ app.post("/auth/login", async (request, reply) => {
   }, authSecret);
   if (!result) return reply.code(401).send({ error: "invalid_credentials" });
   if (persistencePool) {
-    await upsertDevice(persistencePool, result.device);
     const refreshRecord = authStore.refreshTokens.get(hashOpaqueToken(result.refresh_token));
-    if (refreshRecord) await insertRefreshToken(persistencePool, result.refresh_token, refreshRecord);
+    try {
+      if (!refreshRecord) throw new Error("login refresh state is missing");
+      const persistedDevice = await persistLogin(persistencePool, result.device, result.refresh_token, refreshRecord);
+      if (!persistedDevice) {
+        authStore.refreshTokens.delete(hashOpaqueToken(result.refresh_token));
+        authStore.devices.delete(result.device.id);
+        if (previousDevice) authStore.devices.set(previousDevice.id, { ...previousDevice, status: "revoked" });
+        return reply.code(401).send({ error: "invalid_credentials" });
+      }
+      authStore.devices.set(persistedDevice.id, persistedDevice);
+      if (persistedDevice.id !== result.device.id) {
+        authStore.devices.delete(result.device.id);
+        authStore.refreshTokens.set(hashOpaqueToken(result.refresh_token), { ...refreshRecord, device_id: persistedDevice.id });
+        const iat = Math.floor(Date.now() / 1000);
+        return {
+          ...result,
+          access_token: createAccessToken({
+            sub: result.user.id,
+            device_id: persistedDevice.id,
+            session_id: `auth-${randomUUID()}`,
+            type: "access",
+            iat,
+            exp: iat + result.expires_in,
+          }, authSecret),
+          device: persistedDevice,
+        };
+      }
+      return { ...result, device: persistedDevice };
+    } catch (error) {
+      authStore.refreshTokens.delete(hashOpaqueToken(result.refresh_token));
+      if (previousDevice) authStore.devices.set(previousDevice.id, previousDevice);
+      else authStore.devices.delete(result.device.id);
+      throw error;
+    }
   }
   return result;
 });
@@ -650,6 +893,28 @@ app.post("/auth/refresh", async (request, reply) => {
   const body = bodyObject(request.body);
   const refreshToken = body ? optionalText(body.refresh_token, inputLimits.token) : undefined;
   if (!body || !refreshToken) return reply.code(400).send({ error: "refresh_token is required" });
+  if (persistencePool) {
+    const persisted = await loadRefreshTokenState(persistencePool, hashOpaqueToken(refreshToken));
+    if (!persisted) {
+      authStore.refreshTokens.delete(hashOpaqueToken(refreshToken));
+      return reply.code(401).send({ error: "invalid_refresh_token" });
+    }
+    const cachedUser = authStore.users.get(persisted.user_id);
+    if (cachedUser) {
+      authStore.users.set(persisted.user_id, {
+        ...cachedUser,
+        subscription_tier: persisted.subscription_tier,
+        subscription_status: persisted.subscription_status,
+        subscription_ends_at: persisted.subscription_ends_at,
+      });
+    }
+    authStore.devices.set(persisted.device.id, persisted.device);
+    authStore.refreshTokens.set(hashOpaqueToken(refreshToken), {
+      user_id: persisted.user_id,
+      device_id: persisted.device_id,
+      expires_at: persisted.expires_at,
+    });
+  }
   const accessToken = refreshAccessToken(authStore, refreshToken, authSecret);
   if (!accessToken) return reply.code(401).send({ error: "invalid_refresh_token" });
   return { access_token: accessToken, expires_in: 15 * 60 };
@@ -739,8 +1004,10 @@ app.post("/admin/artifacts/:packageId/rewrap", async (request, reply) => {
   try {
     await rewrap.call(artifactRepository, packageId, targetKmsKeyId);
   } catch (error) {
+    recordJobFailure(metrics, "artifact_storage");
     return reply.code(409).send({ error: "artifact_rewrap_failed", reason: error instanceof Error ? error.message : "unknown" });
   }
+  recordJobSuccess(metrics, "artifact_storage");
   await recordAudit(auth.user.id, "artifact_key_rewrapped", "translation_artifact", packageId, { kms_key_id: targetKmsKeyId });
   return { ok: true, package_id: packageId, kms_key_id: targetKmsKeyId };
 });
@@ -1081,6 +1348,7 @@ app.post("/games/:id/releases", async (request, reply) => {
   ) {
     return reply.code(400).send({ error: "compatibility, translation_version, package_id and valid tier are required" });
   }
+  if (!isValidPackageId(packageId)) return reply.code(400).send({ error: "invalid_package_id" });
   if ([...releaseStore.values()].some((release) => release.package_id === packageId)) return reply.code(409).send({ error: "package_id_already_exists" });
   const releaseSequence = Math.max(0, ...[...releaseStore.values()].filter((release) => release.game_id === gameId).map((release) => release.release_sequence)) + 1;
   const release: TranslationRelease = {
@@ -1111,7 +1379,7 @@ app.post("/releases/:id/artifact", async (request, reply) => {
   const isAdmin = auth.user.roles.includes("admin") || auth.user.roles.includes("super_admin");
   const isPublisher = auth.user.roles.includes("publisher");
   if (!isAdmin && (!isPublisher || !hasActiveTitleScope(auth.user, release.game_id, "publisher"))) return reply.code(403).send({ error: "title_scope_denied" });
-  if (await artifactRepository.get(release.package_id)) return reply.code(409).send({ error: "artifact_already_exists" });
+  if (await artifactExists(release.package_id)) return reply.code(409).send({ error: "artifact_already_exists" });
   const body = bodyObject(request.body);
   const manifest = body?.manifest;
   const ciphertextBase64 = body?.ciphertext_base64;
@@ -1132,12 +1400,7 @@ app.post("/releases/:id/artifact", async (request, reply) => {
     return reply.code(400).send({ error: "invalid_manifest" });
   }
   if (manifestErrors.length) return reply.code(400).send({ error: "invalid_manifest", details: manifestErrors });
-  const configuredPublicKey = process.env.LUMATL_MANIFEST_PUBLIC_KEY;
-  const publicKey = configuredPublicKey?.includes("BEGIN")
-    ? configuredPublicKey
-    : configuredPublicKey
-      ? Buffer.from(configuredPublicKey, "base64").toString("utf8")
-      : undefined;
+  const publicKey = manifestVerificationPublicKey();
   if (publicKey && !verifyManifestSignature(manifest, publicKey)) return reply.code(400).send({ error: "manifest_signature_invalid" });
   if (!publicKey && process.env.NODE_ENV === "production") return reply.code(503).send({ error: "manifest_verification_key_unavailable" });
   if (manifest.payload.size > artifactMaxBytes) {
@@ -1153,7 +1416,13 @@ app.post("/releases/:id/artifact", async (request, reply) => {
   try {
     const artifactErrors = validateUploadedArtifact({ release, manifest, ciphertext, dataKey });
     if (artifactErrors.length) return reply.code(400).send({ error: "invalid_artifact", details: artifactErrors });
-    await artifactRepository.put({ package_id: release.package_id, manifest, ciphertext, data_key: dataKey });
+    try {
+      await artifactRepository.put({ package_id: release.package_id, manifest, ciphertext, data_key: dataKey });
+      recordJobSuccess(metrics, "artifact_storage");
+    } catch (error) {
+      recordJobFailure(metrics, "artifact_storage");
+      throw error;
+    }
     recordEvent(metrics, "artifact_uploaded");
   } finally {
     dataKey.fill(0);
@@ -1172,7 +1441,7 @@ app.post("/releases/:id/actions", async (request, reply) => {
   const action = typeof body?.action === "string" ? body.action as ReleaseWorkflowAction : undefined;
   if (!body || !isOptionalText(body.reason, inputLimits.reason)) return reply.code(400).send({ error: "invalid release action payload" });
   if (!action || !releaseActions.includes(action) || !releaseStatuses.includes(release.status)) return reply.code(400).send({ error: "valid action is required" });
-  if (["submit_for_review", "approve", "publish"].includes(action) && !(await artifactRepository.get(release.package_id))) {
+  if (["submit_for_review", "approve", "publish"].includes(action) && !(await artifactExists(release.package_id))) {
     return reply.code(409).send({ error: "artifact_required_before_review" });
   }
   const decision = authorizeReleaseAction({ action, release, actor: actorFor(auth) });
@@ -1220,8 +1489,10 @@ app.post("/release-archives/:id/purge", async (request, reply) => {
   try {
     await artifactRepository.delete(archive.snapshot.package_id);
   } catch (error) {
+    recordJobFailure(metrics, "artifact_storage");
     return reply.code(409).send({ error: "artifact_purge_failed", reason: error instanceof Error ? error.message : "unknown" });
   }
+  recordJobSuccess(metrics, "artifact_storage");
   if (persistencePool) {
     await purgeReleaseArchiveWithAudit(persistencePool, archive.id, purgedAt, {
       id: `audit-${randomUUID()}`,
@@ -1555,7 +1826,7 @@ app.get("/games/:id/identity", async (request, reply) => {
   return { game_id: game.id, identity_rules: game.identity_rules };
 });
 app.post("/launch-sessions", async (request, reply) => {
-  const auth = authenticatedRequest(request);
+  const auth = await authoritativeAuthenticatedRequest(request);
   if (!auth) return reply.code(401).send({ error: "authentication_required" });
 
   const body = bodyObject(request.body);
@@ -1569,6 +1840,8 @@ app.post("/launch-sessions", async (request, reply) => {
     || !isOptionalText(body.launcher_version, inputLimits.launcherVersion)
     || !isOptionalText(body.adapter_id, inputLimits.id)
     || !isOptionalText(body.adapter_version, inputLimits.adapterVersion)
+    || !isOptionalText(body.adapter_release_sha256, inputLimits.adapterReleaseSha256)
+    || (body.provider_protocol !== undefined && !isFiniteInteger(body.provider_protocol, 1, 255))
   ) {
     return reply.code(400).send({ error: "game_id, game_version and device_id are required" });
   }
@@ -1589,6 +1862,8 @@ app.post("/launch-sessions", async (request, reply) => {
     launcher_version: optionalText(body.launcher_version, inputLimits.launcherVersion),
     adapter_id: optionalText(body.adapter_id, inputLimits.id),
     adapter_version: optionalText(body.adapter_version, inputLimits.adapterVersion),
+    adapter_release_sha256: optionalText(body.adapter_release_sha256, inputLimits.adapterReleaseSha256),
+    provider_protocol: body.provider_protocol === undefined ? undefined : body.provider_protocol as number,
     requireMetadata: process.env.NODE_ENV === "production",
   });
   if (!compatibility.ok) {
@@ -1614,7 +1889,7 @@ app.post("/launch-sessions", async (request, reply) => {
     || installation.fingerprint !== fingerprint
   )) return reply.code(409).send({ error: "installation_verification_mismatch" });
   if (!installation) return reply.code(409).send({ error: "installation_verification_required" });
-  const grant = createLaunchSession(authStore, {
+  const launchSession = createLaunchSession(authStore, {
     user_id: auth.user.id,
     device_id: auth.device.id,
     game_id: gameId,
@@ -1623,32 +1898,48 @@ app.post("/launch-sessions", async (request, reply) => {
     installation_id: installation?.id,
   });
   if (persistencePool) {
-    const providerTokenHash = authStore.providerTokenHashes.get(grant.session.id);
-    if (!providerTokenHash) return reply.code(500).send({ error: "launch_session_persistence_failed" });
     try {
-      await insertLaunchSession(persistencePool, grant.session, providerTokenHash);
+      await insertLaunchSessionWithJournal(persistencePool, launchSession, [
+        {
+          id: `journal-${randomUUID()}`,
+          launch_session_id: launchSession.id,
+          user_id: auth.user.id,
+          stage: "session_created",
+          details: { game_id: gameId, game_version: gameVersion },
+          created_at: launchSession.created_at,
+        },
+        {
+          id: `journal-${randomUUID()}`,
+          launch_session_id: launchSession.id,
+          user_id: auth.user.id,
+          stage: "entitlement_verified",
+          details: { release_id: selection.release.id },
+          created_at: launchSession.created_at,
+        },
+      ]);
     } catch (error) {
-      authStore.launchSessions.delete(grant.session.id);
-      authStore.providerTokenHashes.delete(grant.session.id);
+      authStore.launchSessions.delete(launchSession.id);
+      authStore.providerTokenHashes.delete(launchSession.id);
       throw error;
     }
+  } else {
+    await recordLaunchJournal(launchSession.id, auth.user.id, "session_created", { game_id: gameId, game_version: gameVersion });
+    await recordLaunchJournal(launchSession.id, auth.user.id, "entitlement_verified", { release_id: selection.release.id });
   }
-  await recordLaunchJournal(grant.session.id, auth.user.id, "session_created", { game_id: gameId, game_version: gameVersion });
-  await recordLaunchJournal(grant.session.id, auth.user.id, "entitlement_verified", { release_id: selection.release.id });
   recordEvent(metrics, "launch_session_created");
   return reply.code(201).send({
-    session: grant.session,
+    session: launchSession,
     release: selection.release,
     identity_rules: launchGame.identity_rules,
     online_check: { required: true, verified: true },
   });
 });
 app.get("/launch-sessions/:id/identity", async (request, reply) => {
-  const auth = authenticatedRequest(request);
+  const auth = await authoritativeAuthenticatedRequest(request);
   if (!auth) return reply.code(401).send({ error: "authentication_required" });
   if (request.headers["x-lumatl-native"] !== "1") return reply.code(403).send({ error: "native_verification_required" });
   const sessionId = (request.params as { id: string }).id;
-  const session = authStore.launchSessions.get(sessionId);
+  const session = await loadAuthoritativeLaunchSession(sessionId);
   if (!session || session.user_id !== auth.user.id || session.device_id !== auth.device.id) return reply.code(404).send({ error: "launch_session_not_found" });
   if (session.status !== "active" || Date.parse(session.expires_at) <= Date.now()) return reply.code(409).send({ error: "launch_session_expired" });
   const game = catalogStore.games.get(session.game_id);
@@ -1663,7 +1954,7 @@ app.get("/launch-sessions/:id/identity", async (request, reply) => {
 });
 app.post("/launch-sessions/:id/events", async (request, reply) => {
   const sessionId = (request.params as { id: string }).id;
-  const authorization = launchEventAuthorization(request, sessionId);
+  const authorization = await launchEventAuthorization(request, sessionId);
   if (!authorization) return reply.code(401).send({ error: "launch_event_authentication_required" });
   const { session } = authorization;
   const body = bodyObject(request.body);
@@ -1672,56 +1963,142 @@ app.post("/launch-sessions/:id/events", async (request, reply) => {
     !body
     || !stage
     || !["provider_started", "game_started", "heartbeat", "game_exited", "failed"].includes(stage)
-    || !isOptionalRecord(body.details)
+    || !isOptionalBoundedRecord(body.details, inputLimits.launchDetailsBytes)
   ) return reply.code(400).send({ error: "invalid_launch_event" });
   if (session.status !== "active" || Date.parse(session.expires_at) <= Date.now()) return reply.code(409).send({ error: "launch_session_expired" });
-  await recordLaunchJournal(session.id, authorization.user_id, stage, body.details ? body.details as Record<string, unknown> : {});
+  const details = body.details ? body.details as Record<string, unknown> : {};
   if (stage === "game_exited" || stage === "failed") {
-    const closed = closeLaunchSession(authStore, session.id, authorization.user_id);
-    if (closed && persistencePool) {
-      const updated = authStore.launchSessions.get(session.id);
-      if (updated) await updateLaunchSession(persistencePool, updated);
+    const closedAt = new Date().toISOString();
+    const closed = persistencePool
+      ? await closeLaunchSessionWithJournal(persistencePool, session.id, authorization.user_id, stage, details, closedAt)
+      : closeLaunchSession(authStore, session.id, authorization.user_id, Date.parse(closedAt));
+    if (closed) {
+      syncClosedLaunchSession(session.id, closedAt);
+      recordEvent(metrics, "launch_session_closed");
+    } else {
+      return reply.code(409).send({ error: "launch_session_expired" });
     }
-    if (closed) await recordLaunchJournal(session.id, authorization.user_id, "session_closed", { closed_by: stage });
+  } else if (persistencePool) {
+    const recorded = await recordActiveLaunchEvent(persistencePool, {
+      id: `journal-${randomUUID()}`,
+      launch_session_id: session.id,
+      user_id: authorization.user_id,
+      stage,
+      details,
+      created_at: new Date().toISOString(),
+    });
+    if (!recorded) return reply.code(409).send({ error: "launch_session_expired" });
+  } else {
+    await recordLaunchJournal(session.id, authorization.user_id, stage, details);
   }
   return { ok: true };
 });
 app.post("/launch-sessions/:id/provider-grant", async (request, reply) => {
-  const auth = authenticatedRequest(request);
+  const auth = await authoritativeAuthenticatedRequest(request);
   if (!auth) return reply.code(401).send({ error: "authentication_required" });
   if (request.headers["x-lumatl-native"] !== "1") return reply.code(403).send({ error: "native_provider_required" });
   const sessionId = (request.params as { id: string }).id;
-  const session = authStore.launchSessions.get(sessionId);
+  const session = await loadAuthoritativeLaunchSession(sessionId);
   if (!session || session.user_id !== auth.user.id || session.device_id !== auth.device.id) return reply.code(404).send({ error: "launch_session_not_found" });
   if (session.status !== "active" || Date.parse(session.expires_at) <= Date.now()) return reply.code(409).send({ error: "launch_session_expired" });
   const release = releaseStore.get(session.release_id);
   if (!release) return reply.code(404).send({ error: "release_not_found" });
-  const providerArtifact = await createProviderArtifact(release.package_id, artifactRepository);
-  if (!providerArtifact) return reply.code(503).send({ error: "translation_artifact_unavailable" });
+  const issuedAt = new Date().toISOString();
+  let artifactClaimed = false;
   if (persistencePool) {
-    const claimed = await claimLaunchArtifact(persistencePool, session.id, new Date().toISOString());
-    if (!claimed) return reply.code(409).send({ error: "provider_artifact_already_issued" });
+    const claimTimeoutMs = positiveEnvNumber(process.env, "LUMATL_PROVIDER_GRANT_CLAIM_TIMEOUT_MS", 10 * 60 * 1000);
+    const staleBefore = new Date(Date.now() - claimTimeoutMs).toISOString();
+    artifactClaimed = await claimLaunchArtifact(persistencePool, session.id, issuedAt, staleBefore);
+    if (!artifactClaimed) return reply.code(409).send({ error: "provider_artifact_already_issued" });
   } else if (providerArtifactIssued.has(session.id)) {
     return reply.code(409).send({ error: "provider_artifact_already_issued" });
   } else {
-    providerArtifactIssued.add(session.id);
+    providerArtifactIssued.set(session.id, issuedAt);
+    artifactClaimed = true;
   }
-  await recordLaunchJournal(session.id, auth.user.id, "artifact_claimed", { release_id: release.id });
-  recordEvent(metrics, "provider_grant_issued");
-  const providerSessionToken = rotateProviderSessionToken(authStore, session.id);
-  if (!providerSessionToken) return reply.code(409).send({ error: "launch_session_expired" });
-  if (persistencePool) await updateProviderTokenHash(persistencePool, session.id, hashOpaqueToken(providerSessionToken));
-  return { provider_session_token: providerSessionToken, provider_artifact: providerArtifact };
+  let providerArtifact: Awaited<ReturnType<typeof createProviderArtifact>>;
+  try {
+    providerArtifact = await createProviderArtifact(release.package_id, artifactRepository, {
+      package_id: release.package_id,
+      game_id: release.game_id,
+      engine: release.engine,
+      tier: release.tier,
+      required_game_version: release.compatibility.kind === "exact" ? release.compatibility.game_version : undefined,
+      requireSignature: process.env.NODE_ENV === "production",
+      verifySignature: manifestVerificationPublicKey()
+        ? (manifest) => verifyManifestSignature(manifest, manifestVerificationPublicKey()!)
+        : undefined,
+    });
+  } catch {
+    await rollbackArtifactClaim(session.id, issuedAt, artifactClaimed);
+    recordJobFailure(metrics, "artifact_storage");
+    return reply.code(503).send({ error: "translation_artifact_invalid" });
+  }
+  if (!providerArtifact) {
+    await rollbackArtifactClaim(session.id, issuedAt, artifactClaimed);
+    recordJobFailure(metrics, "artifact_storage");
+    return reply.code(503).send({ error: "translation_artifact_unavailable" });
+  }
+  recordJobSuccess(metrics, "artifact_storage");
+  try {
+    const providerSessionToken = rotateProviderSessionToken(authStore, session.id);
+    if (!providerSessionToken) {
+      await rollbackArtifactClaim(session.id, issuedAt, artifactClaimed);
+      return reply.code(409).send({ error: "launch_session_expired" });
+    }
+    if (persistencePool) {
+      const providerTokenHash = hashOpaqueToken(providerSessionToken);
+      const tokenPersisted = await finalizeProviderGrant(persistencePool, session.id, providerTokenHash, issuedAt, {
+        id: `journal-${randomUUID()}`,
+        launch_session_id: session.id,
+        user_id: auth.user.id,
+        stage: "artifact_claimed",
+        details: { release_id: release.id },
+        created_at: new Date().toISOString(),
+      });
+      if (!tokenPersisted) {
+        await rollbackArtifactClaim(session.id, issuedAt, artifactClaimed, providerTokenHash);
+        return reply.code(409).send({ error: "launch_session_expired" });
+      }
+      if (session.status !== "active" || authStore.providerTokenHashes.get(session.id) !== providerTokenHash) {
+        await rollbackArtifactClaim(session.id, issuedAt, artifactClaimed, providerTokenHash);
+        return reply.code(409).send({ error: "launch_session_expired" });
+      }
+      recordEvent(metrics, "provider_grant_issued");
+      return { provider_session_token: providerSessionToken, provider_artifact: providerArtifact };
+    }
+    await recordLaunchJournal(session.id, auth.user.id, "artifact_claimed", { release_id: release.id });
+    if (session.status !== "active" || !authStore.providerTokenHashes.has(session.id)) {
+      await rollbackArtifactClaim(session.id, issuedAt, artifactClaimed);
+      return reply.code(409).send({ error: "launch_session_expired" });
+    }
+    recordEvent(metrics, "provider_grant_issued");
+    return { provider_session_token: providerSessionToken, provider_artifact: providerArtifact };
+  } catch (error) {
+    const providerTokenHash = authStore.providerTokenHashes.get(session.id);
+    await rollbackArtifactClaim(session.id, issuedAt, artifactClaimed, providerTokenHash);
+    app.log.error({ error, sessionId: session.id }, "could not finalize provider grant");
+    return reply.code(503).send({ error: "provider_grant_unavailable" });
+  }
 });
 app.post("/launch-sessions/:id/close", async (request, reply) => {
-  const auth = authenticatedRequest(request);
+  const auth = await authoritativeAuthenticatedRequest(request);
   if (!auth) return reply.code(401).send({ error: "authentication_required" });
-  const closed = closeLaunchSession(authStore, (request.params as { id: string }).id, auth.user.id);
-  if (!closed) return reply.code(404).send({ error: "launch_session_not_found" });
-  if (persistencePool) {
-    const session = authStore.launchSessions.get((request.params as { id: string }).id);
-    if (session) await updateLaunchSession(persistencePool, session);
+  const sessionId = (request.params as { id: string }).id;
+  const session = await loadAuthoritativeLaunchSession(sessionId);
+  if (!session || session.user_id !== auth.user.id || session.device_id !== auth.device.id) {
+    return reply.code(404).send({ error: "launch_session_not_found" });
   }
+  const closedAt = new Date().toISOString();
+  const closed = persistencePool
+    ? await closeLaunchSessionWithJournal(persistencePool, sessionId, auth.user.id, "session_closed", {}, closedAt)
+    : closeLaunchSession(authStore, sessionId, auth.user.id, Date.parse(closedAt));
+  if (closed) {
+    syncClosedLaunchSession(sessionId, closedAt);
+  } else {
+    return reply.code(404).send({ error: "launch_session_not_found" });
+  }
+  recordEvent(metrics, "launch_session_closed");
   return { ok: true };
 });
 
@@ -1734,7 +2111,10 @@ if (persistencePool) {
 if (process.env.NODE_ENV !== "test") {
   const intervalMs = Number(process.env.LUMATL_SUBSCRIPTION_RECONCILE_INTERVAL_MS ?? 15 * 60 * 1000);
   subscriptionReconcileTimer = setInterval(() => {
-    void reconcileSubscriptionAccess().catch((error) => app.log.error({ error }, "subscription reconciliation failed"));
+    void reconcileSubscriptionAccess().catch((error) => {
+      recordJobFailure(metrics, "subscription_reconcile");
+      app.log.error({ error }, "subscription reconciliation failed");
+    });
   }, intervalMs);
   subscriptionReconcileTimer.unref?.();
   app.addHook("onClose", async () => {
@@ -1743,7 +2123,12 @@ if (process.env.NODE_ENV !== "test") {
   const outboxIntervalMs = Number(process.env.LUMATL_NOTIFICATION_OUTBOX_INTERVAL_MS ?? 30_000);
   if (persistencePool) {
     notificationOutboxTimer = setInterval(() => {
-      void processNotificationOutbox(persistencePool).catch((error) => app.log.error({ error }, "notification outbox processing failed"));
+      void processNotificationOutbox(persistencePool)
+        .then(() => recordJobSuccess(metrics, "notification_outbox"))
+        .catch((error) => {
+          recordJobFailure(metrics, "notification_outbox");
+          app.log.error({ error }, "notification outbox processing failed");
+        });
     }, outboxIntervalMs);
     notificationOutboxTimer.unref?.();
     app.addHook("onClose", async () => {
@@ -1751,9 +2136,15 @@ if (process.env.NODE_ENV !== "test") {
     });
   }
   const housekeepingIntervalMs = positiveEnvNumber(process.env, "LUMATL_HOUSEKEEPING_INTERVAL_MS", 15 * 60 * 1000);
-  void runHousekeeping().catch((error) => app.log.error({ error }, "API housekeeping failed"));
+  void runHousekeeping().catch((error) => {
+    recordJobFailure(metrics, "housekeeping");
+    app.log.error({ error }, "API housekeeping failed");
+  });
   housekeepingTimer = setInterval(() => {
-    void runHousekeeping().catch((error) => app.log.error({ error }, "API housekeeping failed"));
+    void runHousekeeping().catch((error) => {
+      recordJobFailure(metrics, "housekeeping");
+      app.log.error({ error }, "API housekeeping failed");
+    });
   }, housekeepingIntervalMs);
   housekeepingTimer.unref?.();
   app.addHook("onClose", async () => {

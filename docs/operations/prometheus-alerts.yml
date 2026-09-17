@@ -61,3 +61,39 @@ groups:
         annotations:
           summary: LumaTL provider grants are failing
           description: Provider grant requests are failing repeatedly and may block translated launches.
+
+      - alert: LumaTLNotificationOutboxFailures
+        expr: increase(lumatl_job_runs_total{job="notification_outbox",status="failure"}[15m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: LumaTL notification outbox processing is failing
+          description: Notification delivery processing has failed during the last fifteen minutes.
+
+      - alert: LumaTLSubscriptionReconcileFailures
+        expr: increase(lumatl_job_runs_total{job="subscription_reconcile",status="failure"}[30m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: LumaTL subscription reconciliation is failing
+          description: Subscription expiry reconciliation has failed during the last thirty minutes.
+
+      - alert: LumaTLHousekeepingFailures
+        expr: increase(lumatl_job_runs_total{job="housekeeping",status="failure"}[30m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: LumaTL housekeeping is failing
+          description: Launch/session/rate-limit housekeeping has failed during the last thirty minutes.
+
+      - alert: LumaTLArtifactStorageFailures
+        expr: increase(lumatl_job_runs_total{job="artifact_storage",status="failure"}[15m]) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: LumaTL artifact storage operations are failing
+          description: Encrypted artifact reads, writes, deletion, or rewrap operations have failed during the last fifteen minutes.

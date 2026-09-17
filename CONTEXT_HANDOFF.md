@@ -39,7 +39,7 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 
 ## Implemented backend
 
-- Ordered PostgreSQL migrations `001` through `013`, checksum validation, transactional migration runner.
+- Ordered PostgreSQL migrations `001` through `014`, checksum validation, transactional migration runner.
 - Users, roles, subscriptions, devices, refresh-token hashes, launch sessions, installations, launch journal.
 - Roles: `customer`, `translator`, `publisher`, `reviewer`, `moderator`, `admin`, `super_admin`.
 - Role-specific title scopes: translator/publisher/reviewer rights are kept separately.
@@ -48,6 +48,8 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 - Approval requests for publish, withdraw, archive, and restore.
 - Archive snapshots and super-admin-only purge with audit event.
 - Dynamic catalog games/categories and server-driven adapter metadata.
+- Production launch negotiation pins the adapter to a configured SHA-256 release digest reported by the native loader.
+- Production launch negotiation also requires the native provider protocol version to match the authoritative adapter descriptor.
 - Scoped staff catalog workspace for publisher/translator/reviewer accounts.
 - Required game identity rules: expected executable names and required relative marker files.
 - Game sources with publisher proposal and admin approval.
@@ -60,10 +62,24 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 - `/health` liveness and `/ready` PostgreSQL readiness.
 - Authenticated Prometheus-compatible `/metrics` endpoint, `x-request-id` correlation headers, and HTTP request/response counters.
 - Deployable Prometheus alert rules at `docs/operations/prometheus-alerts.yml` for API availability, readiness, 5xx, pressure, launch, and provider-grant failures.
+- Prometheus job counters and alerts now cover notification outbox, subscription reconciliation, housekeeping, and database readiness failures.
+- Artifact storage reads/writes, purge, provider retrieval, and KMS rewrap failures now emit an `artifact_storage` job metric and alert.
+- Missing provider artifacts are counted as storage failures as well as returning a stable 503 error.
 - Configurable rate limits for authentication, webhooks, reports, artifact uploads, launches, and chat writes.
+- Actor rate limits are stable across access-token refreshes by using authenticated user/device identity.
 - Housekeeping for expired launch sessions, auth revocations, and rate-limit windows.
 - Production startup fails closed without strong secrets, PostgreSQL, verification keys, artifact storage/encryption, webhook secret, and allowed browser origins.
+- Production startup also requires a real 64-character SHA-256 digest for the signed Ren'Py adapter release; the development placeholder is not accepted.
+- Production CORS configuration rejects non-loopback HTTP origins and accepts only HTTPS browser origins.
+- Production CORS origins are normalized to browser Origin form, and metrics-token checks use constant-time comparison.
+- IPv6 loopback origins are normalized and accepted for local staging without weakening public HTTP origin policy.
+- Production startup validates both manifest and loader-update verification keys as RSA public keys instead of checking presence only.
+- Production startup rejects private-key PEMs and malformed artifact master keys before creating the API service.
+- Artifact repositories trim validated master-key configuration consistently before base64url decoding.
 - Logout revokes current access session and refresh token; expired-access logout can still revoke refresh token.
+- Persisted provider-token hashes are cleared for closed/expired sessions and for pre-claim sessions that never received an artifact.
+- Revoked device bindings cannot be reactivated through a repeated login with the same fingerprint.
+- Persistent login writes device identity and refresh-token state in one transaction, preserves the database-canonical device ID, and refuses to issue a refresh token when a matching device binding is revoked.
 
 ## Implemented artifact protection
 
@@ -72,10 +88,17 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 - Per-release data encryption keys.
 - Local envelope wrapping or AWS KMS envelope encryption.
 - S3/R2/MinIO-compatible repository with server-side AES256 or AWS KMS encryption.
+- File/S3 artifact loads reject persisted package identity mismatches, and KMS rewrap zeroizes the unwrapped DEK after use.
+- Provider artifact creation zeroizes repository ciphertext/data-key buffers even when source authentication fails.
+- Provider grants now validate persisted manifest identity/tier/version/signature against the authoritative release before re-encryption.
+- Demo artifact seeding zeroizes buffers read while checking for already-persisted artifacts.
+- Demo artifact seeding also zeroizes newly generated key/ciphertext buffers when persistence fails.
+- API artifact-existence checks zeroize repository buffers instead of discarding loaded ciphertext/DEKs.
 - Artifact upload body/ciphertext size limits and strict canonical base64url decoding.
 - KMS rewrap endpoint for existing artifact envelopes.
 - One-time per-launch ephemeral re-encryption grant and short-lived provider token.
 - Native-only provider grant; raw provider token is not returned through React launch-session response.
+- Provider grants use a claim-first lifecycle with exact-claim rollback, stale pre-token claim recovery, and token persistence guarded by the same claim timestamp.
 - Server temporary plaintext/DEK buffers are zeroized after re-encryption.
 - File artifact writes use temporary `.part` files and atomic rename.
 
@@ -87,6 +110,7 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 - Native game discovery is bounded to previously confirmed installation paths, known/default roots, and Steam `libraryfolders.vdf` roots, with one-level inspection.
 - Manual folder paths pass through the same verification.
 - Native verification checks Ren'Py signals, exact version, fingerprint, title executable names and required marker files.
+- Required identity marker paths must resolve to regular files, not merely existing directories.
 - Registered installation is revalidated immediately before launch.
 - Windows Named Pipe provider with randomized pipe name and session-token authentication.
 - Provider-only launch events and heartbeat use the one-time provider-session token, so a 15-minute browser access-token expiry does not interrupt a valid 30-minute game lease.
@@ -94,7 +118,19 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 - Named Pipe transport uses byte-mode newline framing compatible with the Ren'Py bootstrap.
 - Temporary Ren'Py bootstrap is removed after game exit.
 - Provider heartbeat lease; repeated failed heartbeat kills the game process.
+- Native control/event/update HTTP calls use bounded timeouts, so a hung API cannot suspend heartbeat failure handling indefinitely.
+- Named Pipe protocol requires an authenticated hello/ready handshake, keeps the provider alive across normal client reconnects, and only exits on explicit shutdown or provider stop.
+- Provider protocol contract enforces 1 MiB frames, 64 KiB text/session fields, and 256-byte request ids across shared and native implementations.
+- Native lifecycle watcher fails closed when process wait errors, kills the child, and records a failed launch instead of a false clean exit.
+- Native Windows lifecycle coverage launches a verified local fixture process, verifies the temporary bootstrap, and confirms bootstrap/provider cleanup after process exit.
 - Provider stop signal wakes blocked pipe lifecycle and zeroizes translation map, keys, plaintext buffers, and session token.
+- Native launch watcher also stores its provider token in a zeroizing buffer through the heartbeat/event lifecycle.
+- Native installation and launch commands also keep the access token in zeroizing storage through the request and watcher lifecycle.
+- Native Named Pipe JSON request/response values are recursively zeroized after processing, with regression coverage for nested secret strings.
+- Persistence-backed launch events refresh authoritative session state from PostgreSQL, and terminal close/journal/secret cleanup execute in one transaction.
+- Launch-critical access checks validate the current user/device/subscription/revocation state against PostgreSQL when persistence is enabled.
+- Login/refresh hydration also refreshes the cached password, roles, and title scopes before credential issuance, preventing stale authorization after a multi-instance admin change.
+- Launch-session creation and initial journal entries are persisted atomically; provider-token persistence and `artifact_claimed` journal entry are also atomic.
 - Native runtime reports launcher version, adapter id, and adapter version.
 - Server rejects incompatible launcher/adapter versions.
 - Native installation and launch identity rules are fetched from authoritative native-only API endpoints; React-provided rules are not trusted for registration or launch.
@@ -109,6 +145,7 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 - Encrypted artifact upload form.
 - `tools/package-builder` CLI that creates exact-version encrypted/signed package outputs from a translation JSON table.
 - `tools/staging-smoke` explicit-environment live API smoke runner for staging PostgreSQL/S3 deployments.
+- Staging smoke validates correlation headers, protected Prometheus metrics, provider-token revocation after a terminal event, and one-time artifact replay protection.
 - `docker-compose.staging.yml` reproducible PostgreSQL/MinIO/API staging stack.
 - `docs/operations/staging.env.example` untracked staging variable template.
 - Partner creation, role management, role-specific title scope management.
@@ -183,15 +220,24 @@ POST /chat/threads/:id/messages
 
 Latest local verification:
 
-- `pnpm test`: 34 test files, 125 tests passed.
+- `pnpm test`: 34 test files, 166 tests passed.
 - Current post-checkpoint target includes strict API/shared input validation, exact-installation launch enforcement, translator source proposals, multi-category catalog hydration, explicit launcher candidate confirmation, provider URL/path hardening, and staging smoke installation registration.
 - `pnpm typecheck`: passed.
 - `pnpm build`: API, admin panel, website, desktop, package-builder, and Ren'Py inspector passed.
 - `cargo fmt --manifest-path apps/desktop-loader/src-tauri/Cargo.toml -- --check`: passed.
 - `cargo test --manifest-path apps/desktop-loader/src-tauri/Cargo.toml`: passed.
 - `cargo check --manifest-path apps/desktop-loader/src-tauri/Cargo.toml`: passed.
-- Native launcher tests: 9 passed, including known-installation and Steam-root discovery plus provider URL/path validation.
+- Native launcher tests: 13 passed, including verified Windows process launch/cleanup, regular-file identity markers, Named Pipe handshake/reconnect, recursive protocol-frame zeroization, known-installation and Steam-root discovery plus provider URL/path validation.
 - `git diff --check`: passed at the last clean checkpoint.
+- Current uncommitted hardening also passes `git diff --check`, desktop Vite build, staging-smoke TypeScript build, TypeScript typecheck, Rust formatting, and 13 native Rust tests.
+- The staging-smoke harness was exercised against a compiled local API on September 17, 2026: health/readiness, login/refresh, exact-version selection, installation registration, one-time provider grant, replay rejection, terminal provider-token revocation, protected metrics, and request correlation all passed.
+- Added a manual Windows GitHub Actions staging-smoke workflow and an API `/ready` Compose healthcheck; these are executable deployment plumbing, not live staging evidence.
+- Staging smoke now forwards the authoritative adapter release digest required by production launch negotiation.
+- On September 17, 2026, the Tauri release packaging pipeline also produced Windows `.exe`, MSI, and NSIS bundles with a test-only environment value; production release builds still require the real public key, Authenticode signing, and clean-VM verification.
+- Launch-session close is now device-bound; cross-device close regression coverage passes alongside provider-token revocation coverage.
+- Launch-session provider grants do not persist an unissued token, recover only stale claims with no provider token, and roll back token/claim state atomically on a failed finalization.
+- Latest full workspace verification completed on September 17, 2026: 34 Vitest files/166 tests, typecheck, all workspace builds, `git diff --check`, Rust fmt/check, and 13 native Rust tests passed. Subsequent targeted artifact/auth/provider checks and the 13-test native Named Pipe suite also pass.
+- Tauri release packaging was rerun after the latest native changes and again produced the Windows executable, MSI, and NSIS bundles using only a test-only public-key environment value.
 
 The repository has a Windows CI workflow at `.github/workflows/quality.yml`.
 
@@ -235,9 +281,9 @@ The requirement evidence matrix is in `docs/operations/requirements-matrix.md`.
 ## Next working sequence
 
 1. Verify this handoff against current git state and run full quality gates.
-2. Run the staging smoke harness against real PostgreSQL/S3/KMS.
-3. Run the staging smoke harness against real PostgreSQL/S3/KMS once Docker/staging access is available.
-4. Complete Windows-specific E2E process QA, Authenticode signing, and deployment packaging.
+2. Run the staging smoke harness against real PostgreSQL/S3/KMS once staging access is available.
+3. Complete Windows-specific E2E process QA, Authenticode signing, and deployment packaging.
+4. Complete deployment monitoring, backup/restore, visual/accessibility, and localization QA.
 5. Update this file whenever the authoritative implementation or verification count changes.
 
 ## Continuation prompt

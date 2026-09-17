@@ -66,4 +66,35 @@ describe("S3 artifact repository", () => {
     await repository.delete("package-1");
     expect(deletedKey).toBe("artifacts/package-1.json");
   });
+
+  it("rejects an object whose persisted package identity does not match its key", async () => {
+    const client: S3ArtifactClient = {
+      async send(command) {
+        const input = (command as { input: { Body?: unknown } }).input;
+        if (input.Body) return {};
+        return {
+          Body: {
+            transformToString: async () => JSON.stringify({
+              package_id: "package-other",
+              manifest: { package_id: "package-other" },
+              ciphertext_base64: "Y2lwaGVydGV4dA",
+              key_envelope: {
+                algorithm: "aes-256-gcm",
+                nonce: "bm9uY2U",
+                auth_tag: "YXV0aC10YWc",
+                ciphertext_base64: "a2V5",
+              },
+            }),
+          },
+        };
+      },
+    };
+    const repository = new S3ArtifactRepository({
+      client,
+      bucket: "lumatl-test",
+      prefix: "artifacts",
+      masterKey: randomBytes(32),
+    });
+    await expect(repository.get("package-1")).rejects.toThrow("package identity mismatch");
+  });
 });

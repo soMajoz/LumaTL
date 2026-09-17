@@ -17,12 +17,12 @@ This matrix distinguishes repository evidence from checks that require external 
 | Publisher upload with independent approval | release workflow policy and API tests | Verified in repository |
 | Archive instead of publisher deletion, super-admin purge | archive migration, workflow tests, archive UI/API, required purge reason, artifact delete contract | Verified in repository |
 | Dynamic categories/games without launcher update | catalog repository/API tests, authoritative DB hydration regression, and server-driven launcher catalog | Verified in repository |
-| New engine requires a signed adapter/launcher update | adapter descriptor, production metadata negotiation, native signed updater | Verified in repository; signed production artifact still live-gated |
+| New engine requires a signed adapter/launcher update | adapter descriptor with pinned release SHA-256, production metadata negotiation, native signed updater and release-build digest gate | Verified in repository; signed production artifact still live-gated |
 | Bug reports routed to title staff | bug report, notification, outbox and API tests | Verified in repository |
 | Approved game sources | source workflow and catalog/support API tests | Verified in repository |
 | Encrypted translation payload and no game-folder plaintext | AES-GCM, signed manifests, envelope/KMS, native provider, zeroization tests | Verified in repository; real Windows process still live-gated |
-| Native Named Pipe provider and one-time grant | provider protocol/native code and replay rejection tests | Verified in repository; real game integration still live-gated |
-| Auth logout/revocation and bounded retention | migration 011, expiry-aware revocation maps, logout tests, housekeeping | Verified in repository |
+| Native Named Pipe provider and one-time grant | authenticated hello/ready protocol, reconnect-safe native provider tests, provider protocol and replay rejection tests | Verified in repository; real game integration still live-gated |
+| Auth logout/revocation and bounded retention | migrations 011 and 014, expiry-aware revocation maps, provider-token clearing, logout tests, housekeeping | Verified in repository |
 | Production configuration fail-closed | `readApiRuntimeConfig` and API config tests | Verified in repository |
 | Rate limiting/readiness/housekeeping | migration 012, persistent limiter, `/ready`, tests | Verified in repository |
 | Reproducible encrypted package publishing | package-builder API/CLI, exact-version command, CLI tests | Verified in repository |

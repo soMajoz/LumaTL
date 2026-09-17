@@ -4,6 +4,7 @@ export type Metrics = {
   requestsTotal: Map<string, number>;
   responsesTotal: Map<string, number>;
   eventsTotal: Map<string, number>;
+  jobs: Map<string, { success: number; failure: number; lastSuccessAt?: number; lastFailureAt?: number }>;
 };
 
 export function createMetrics(now = Date.now()): Metrics {
@@ -13,6 +14,7 @@ export function createMetrics(now = Date.now()): Metrics {
     requestsTotal: new Map(),
     responsesTotal: new Map(),
     eventsTotal: new Map(),
+    jobs: new Map(),
   };
 }
 
@@ -21,7 +23,7 @@ function increment(map: Map<string, number>, key: string): void {
 }
 
 function metricLabel(value: string): string {
-  return value.replaceAll("\\", "\\\\").replaceAll("\n", "\\n").replaceAll('"', '\\"');
+  return value.replaceAll("\\", "\\\\").replaceAll("\n", "\\n").replaceAll("\r", "\\r").replaceAll('"', '\\"');
 }
 
 export function recordRequest(metrics: Metrics, method: string): void {
@@ -36,6 +38,20 @@ export function recordResponse(metrics: Metrics, method: string, route: string, 
 
 export function recordEvent(metrics: Metrics, event: string): void {
   increment(metrics.eventsTotal, event);
+}
+
+export function recordJobSuccess(metrics: Metrics, job: string, now = Date.now()): void {
+  const current = metrics.jobs.get(job) ?? { success: 0, failure: 0 };
+  current.success += 1;
+  current.lastSuccessAt = now;
+  metrics.jobs.set(job, current);
+}
+
+export function recordJobFailure(metrics: Metrics, job: string, now = Date.now()): void {
+  const current = metrics.jobs.get(job) ?? { success: 0, failure: 0 };
+  current.failure += 1;
+  current.lastFailureAt = now;
+  metrics.jobs.set(job, current);
 }
 
 export function renderPrometheus(metrics: Metrics, now = Date.now()): string {
@@ -66,6 +82,24 @@ export function renderPrometheus(metrics: Metrics, now = Date.now()): string {
   );
   for (const [event, count] of metrics.eventsTotal) {
     lines.push(`lumatl_events_total{event="${metricLabel(event)}"} ${count}`);
+  }
+  lines.push(
+    "# HELP lumatl_job_runs_total Background job runs by job and status.",
+    "# TYPE lumatl_job_runs_total counter",
+    "# HELP lumatl_job_last_success_timestamp_seconds Last successful background job timestamp.",
+    "# TYPE lumatl_job_last_success_timestamp_seconds gauge",
+    "# HELP lumatl_job_last_failure_timestamp_seconds Last failed background job timestamp.",
+    "# TYPE lumatl_job_last_failure_timestamp_seconds gauge",
+  );
+  for (const [job, state] of metrics.jobs) {
+    lines.push(`lumatl_job_runs_total{job="${metricLabel(job)}",status="success"} ${state.success}`);
+    lines.push(`lumatl_job_runs_total{job="${metricLabel(job)}",status="failure"} ${state.failure}`);
+    if (state.lastSuccessAt !== undefined) {
+      lines.push(`lumatl_job_last_success_timestamp_seconds{job="${metricLabel(job)}"} ${state.lastSuccessAt / 1000}`);
+    }
+    if (state.lastFailureAt !== undefined) {
+      lines.push(`lumatl_job_last_failure_timestamp_seconds{job="${metricLabel(job)}"} ${state.lastFailureAt / 1000}`);
+    }
   }
   return `${lines.join("\n")}\n`;
 }

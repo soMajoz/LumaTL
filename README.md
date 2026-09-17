@@ -22,7 +22,7 @@ pnpm test
 pnpm --filter @lumatl/desktop-loader dev
 ```
 
-The MVP uses a local Windows named-pipe provider at game launch. Translation payloads are encrypted with AES-256-GCM, fetched once per launch by the native Tauri host, decrypted only in provider memory, and never written to the game folder. The launcher temporarily injects only a Ren'Py bootstrap hook and removes it when the game exits.
+The MVP uses a local Windows named-pipe provider at game launch. Translation payloads are encrypted with AES-256-GCM, fetched once per launch by the native Tauri host, decrypted only in provider memory, and never written to the game folder. The launcher temporarily places only a Ren'Py bootstrap hook and removes it when the game exits.
 
 If the launcher is interrupted, the native host removes a stale bootstrap only when its contents exactly match the checked-in LumaTL bootstrap. A foreign file with the same name is preserved and launch is blocked for review.
 
@@ -101,7 +101,7 @@ Super-admin purge requires an explicit reason and removes the encrypted artifact
 
 Ren'Py discovery is intentionally bounded: the adapter accepts only known platform/default roots, user Steam library roots, and previously confirmed installation paths, checks the root itself or its immediate child folders, and returns a candidate for user confirmation. Manual paths pass through the same engine/version/fingerprint verification before they can be registered or launched.
 
-Translation protection now has four concrete layers in the foundation: package payloads are AES-256-GCM encrypted, manifests are RSA-SHA256 signed, each release data key is envelope-wrapped by a server master key or AWS KMS, and each launch gets a one-time ephemeral re-encryption grant plus short-lived provider token. Communication uses a randomized local Windows Named Pipe with session-token validation. Installation registration and provider-grant are restricted to native requests; native launch re-verifies the game before requesting the artifact. Publishers/admins upload ciphertext + manifest + data key through a scoped API; the server validates GCM/hash/version/tier, stores ciphertext in local or S3-compatible object storage and only the wrapped key, and the native provider checks the launch artifact before keeping plaintext in memory. S3/R2/MinIO endpoints and server-side AES256/KMS encryption are configurable; billing webhook idempotency, KMS key rotation, Authenticode/code-signing policy, and deployment hardening remain release-operations work.
+Translation protection now has four concrete layers in the foundation: package payloads are AES-256-GCM encrypted, manifests are RSA-SHA256 signed, each release data key is envelope-wrapped by a server master key or AWS KMS, and each launch gets a one-time ephemeral re-encryption grant plus short-lived provider token. Provider grants use a database claim with exact rollback and stale pre-token claim recovery; an issued provider token is never returned through the React layer. Communication uses a randomized local Windows Named Pipe with session-token validation. Installation registration and provider-grant are restricted to native requests; native launch re-verifies the game before requesting the artifact. Publishers/admins upload ciphertext + manifest + data key through a scoped API; package IDs are restricted to safe object-key names, the server validates GCM/hash/version/tier, stores ciphertext in local or S3-compatible object storage and only the wrapped key, and the native provider checks the launch artifact before keeping plaintext in memory. S3/R2/MinIO endpoints and server-side AES256/KMS encryption are configurable; billing webhook idempotency, KMS key rotation, Authenticode/code-signing policy, and deployment hardening remain release-operations work.
 
 Authentication logout revokes the current access-session identifier and, when supplied, the refresh-token hash. Revocations are loaded from and persisted to PostgreSQL; audit history is retained.
 
@@ -111,6 +111,7 @@ Example release build configuration:
 
 ```powershell
 $env:LUMATL_LOADER_UPDATE_PUBLIC_KEY_PEM = Get-Content .\keys\lumatl-loader-update-public.pem -Raw
+$env:LUMATL_RENPY_ADAPTER_RELEASE_SHA256 = (Get-FileHash .\releases\lumatl-renpy-adapter.signed.zip -Algorithm SHA256).Hash.ToLower()
 pnpm --filter @lumatl/desktop-loader tauri:build
 ```
 
@@ -120,7 +121,7 @@ Operational deployment, backup/restore, KMS rotation, signed launcher release, a
 
 The requirement-by-requirement evidence matrix is in [`docs/operations/requirements-matrix.md`](docs/operations/requirements-matrix.md).
 
-The live staging smoke runner is `@lumatl/staging-smoke`. Set `LUMATL_STAGING_API_URL`, `LUMATL_STAGING_EMAIL`, `LUMATL_STAGING_PASSWORD`, `LUMATL_STAGING_GAME_ID`, and `LUMATL_STAGING_GAME_VERSION`, then run `pnpm --filter @lumatl/staging-smoke build` followed by `pnpm --filter @lumatl/staging-smoke smoke`.
+The live staging smoke runner is `@lumatl/staging-smoke`. Set `LUMATL_STAGING_API_URL`, `LUMATL_STAGING_EMAIL`, `LUMATL_STAGING_PASSWORD`, `LUMATL_STAGING_GAME_ID`, `LUMATL_STAGING_GAME_VERSION`, and `LUMATL_STAGING_METRICS_TOKEN` (the same value as the API's `LUMATL_METRICS_TOKEN`), then run `pnpm --filter @lumatl/staging-smoke build` followed by `pnpm --filter @lumatl/staging-smoke smoke`.
 
 `docker-compose.staging.yml` provisions PostgreSQL, MinIO, bucket bootstrap, and the API container for a reproducible staging environment. Provide its required variables through a local untracked `.env.staging` file and run `docker compose --env-file .env.staging -f docker-compose.staging.yml up --build`.
 

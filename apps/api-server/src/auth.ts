@@ -246,6 +246,7 @@ export function login(
   const existingDevice = [...store.devices.values()].find(
     (device) => device.user_id === user.id && device.fingerprint === input.device_fingerprint,
   );
+  if (existingDevice?.status === "revoked") return null;
   const timestamp = new Date(now).toISOString();
   const device: DeviceRecord = existingDevice
     ? { ...existingDevice, name: input.device_name.trim() || existingDevice.name, last_seen_at: timestamp, status: "active" }
@@ -336,8 +337,7 @@ export function createLaunchSession(
   store: AuthStore,
   input: { user_id: string; device_id: string; game_id: string; game_version: string; release_id: string; installation_id?: string },
   now = Date.now(),
-): { session: LaunchSession; provider_session_token: string } {
-  const providerSessionToken = `provider_${toBase64Url(randomBytes(32))}`;
+): LaunchSession {
   const session: LaunchSession = {
     id: `launch-${randomUUID()}`,
     user_id: input.user_id,
@@ -351,8 +351,7 @@ export function createLaunchSession(
     expires_at: new Date(now + launchSessionLifetimeMs).toISOString(),
   };
   store.launchSessions.set(session.id, session);
-  store.providerTokenHashes.set(session.id, hashOpaqueToken(providerSessionToken));
-  return { session, provider_session_token: providerSessionToken };
+  return session;
 }
 
 export function rotateProviderSessionToken(store: AuthStore, sessionId: string): string | null {

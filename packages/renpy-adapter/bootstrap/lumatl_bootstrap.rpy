@@ -17,9 +17,21 @@ init -999 python:
             return None
         try:
             _lumatl_pipe = open(pipe_name, "r+b", buffering=0)
+            hello = {
+                "protocol": 1,
+                "type": "hello",
+                "session_token": session_token,
+            }
+            _lumatl_pipe.write((json.dumps(hello, ensure_ascii=False) + "\n").encode("utf-8"))
+            hello_ack = json.loads(_lumatl_pipe.readline().decode("utf-8"))
+            ready = json.loads(_lumatl_pipe.readline().decode("utf-8"))
+            if hello_ack.get("protocol") != 1 or hello_ack.get("type") != "hello_ack":
+                raise ValueError("LumaTL provider handshake was rejected")
+            if ready.get("protocol") != 1 or ready.get("type") != "ready":
+                raise ValueError("LumaTL provider did not become ready")
             return _lumatl_pipe
         except Exception:
-            _lumatl_pipe = None
+            _lumatl_close_pipe()
             return None
 
     def _lumatl_close_pipe():

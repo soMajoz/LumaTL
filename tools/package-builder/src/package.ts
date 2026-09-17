@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { SubscriptionTier, TranslationPackageManifest } from "@lumatl/shared-types";
+import { isValidPackageId, type SubscriptionTier, type TranslationPackageManifest } from "@lumatl/shared-types";
 import { encryptPayload, signManifest, type EncryptedPayload } from "./index.js";
 
 export type TranslationTable = Record<string, string>;
@@ -35,7 +35,7 @@ function normalizeTable(table: TranslationTable): TranslationTable {
 export function buildTranslationPackage(input: TranslationPackageBuildInput): BuiltTranslationPackage {
   const translations = normalizeTable(input.translations);
   if (Object.keys(translations).length === 0) throw new Error("translation table must contain at least one string");
-  if (!input.package_id.trim() || !input.game_id.trim() || !input.game_version.trim() || !input.translation_version.trim()) {
+  if (!isValidPackageId(input.package_id.trim()) || !input.game_id.trim() || !input.game_version.trim() || !input.translation_version.trim()) {
     throw new Error("package id, game id, game version and translation version are required");
   }
   const dataKey = randomBytes(32);

@@ -81,6 +81,23 @@ describe("authenticated launch sessions", () => {
     expect(launch.json().provider_session_token).toBeUndefined();
     expect(launch.json().session.provider_session_token).toBeUndefined();
 
+    const oversizedDetails = await app.inject({
+      method: "POST",
+      url: `/launch-sessions/${launch.json().session.id}/events`,
+      headers: { authorization: `Bearer ${credentials.access_token}` },
+      payload: { stage: "heartbeat", details: { text: "x".repeat(70 * 1024) } },
+    });
+    expect(oversizedDetails.statusCode).toBe(400);
+    expect(oversizedDetails.json()).toEqual({ error: "invalid_launch_event" });
+
+    const preGrantProviderEvent = await app.inject({
+      method: "POST",
+      url: `/launch-sessions/${launch.json().session.id}/events`,
+      headers: { "x-lumatl-provider-token": "provider_not_issued_yet" },
+      payload: { stage: "heartbeat" },
+    });
+    expect(preGrantProviderEvent.statusCode).toBe(401);
+
     const launchIdentity = await app.inject({
       method: "GET",
       url: `/launch-sessions/${launch.json().session.id}/identity`,
@@ -189,6 +206,146 @@ describe("authenticated launch sessions", () => {
 
     expect(launch.statusCode).toBe(401);
     expect(launch.json()).toEqual({ error: "authentication_required" });
+  });
+
+  it("closes a native launch session and revokes its provider event token", async () => {
+    const login = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: "demo@lumatl.local",
+        password: "demo-password",
+        device_name: "Close-session QA",
+        device_fingerprint: "device-fingerprint-close-session",
+      },
+    });
+    expect(login.statusCode).toBe(200);
+    const credentials = login.json() as { access_token: string; device: { id: string } };
+
+    const installation = await app.inject({
+      method: "POST",
+      url: "/games/game-aurora/installations",
+      headers: { authorization: `Bearer ${credentials.access_token}`, "x-lumatl-native": "1" },
+      payload: {
+        device_id: credentials.device.id,
+        path: "C:\\Games\\Aurora-close-session",
+        executable_path: "C:\\Games\\Aurora-close-session\\Aurora.exe",
+        detected_version: "3",
+        fingerprint: "aurora-fingerprint-close-session",
+      },
+    });
+    expect(installation.statusCode).toBe(201);
+
+    const launch = await app.inject({
+      method: "POST",
+      url: "/launch-sessions",
+      headers: { authorization: `Bearer ${credentials.access_token}` },
+      payload: {
+        game_id: "game-aurora",
+        game_version: "3",
+        fingerprint: "aurora-fingerprint-close-session",
+        device_id: credentials.device.id,
+        installation_id: installation.json().installation.id,
+      },
+    });
+    expect(launch.statusCode).toBe(201);
+    const sessionId = launch.json().session.id as string;
+
+    const artifact = await app.inject({
+      method: "POST",
+      url: `/launch-sessions/${sessionId}/provider-grant`,
+      headers: { authorization: `Bearer ${credentials.access_token}`, "x-lumatl-native": "1" },
+    });
+    expect(artifact.statusCode).toBe(200);
+    const providerToken = artifact.json().provider_session_token as string;
+
+    const close = await app.inject({
+      method: "POST",
+      url: `/launch-sessions/${sessionId}/close`,
+      headers: { authorization: `Bearer ${credentials.access_token}` },
+    });
+    expect(close.statusCode).toBe(200);
+    expect(close.json()).toEqual({ ok: true });
+
+    const staleProviderEvent = await app.inject({
+      method: "POST",
+      url: `/launch-sessions/${sessionId}/events`,
+      headers: { "x-lumatl-provider-token": providerToken },
+      payload: { stage: "heartbeat" },
+    });
+    expect(staleProviderEvent.statusCode).toBe(401);
+  });
+
+  it("keeps launch-session close bound to the originating device", async () => {
+    const firstLogin = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: "demo@lumatl.local",
+        password: "demo-password",
+        device_name: "Close binding A",
+        device_fingerprint: "device-fingerprint-close-binding-a",
+      },
+    });
+    expect(firstLogin.statusCode).toBe(200);
+    const firstCredentials = firstLogin.json() as { access_token: string; device: { id: string } };
+
+    const installation = await app.inject({
+      method: "POST",
+      url: "/games/game-aurora/installations",
+      headers: { authorization: `Bearer ${firstCredentials.access_token}`, "x-lumatl-native": "1" },
+      payload: {
+        device_id: firstCredentials.device.id,
+        path: "C:\\Games\\Aurora-close-binding",
+        executable_path: "C:\\Games\\Aurora-close-binding\\Aurora.exe",
+        detected_version: "3",
+        fingerprint: "aurora-fingerprint-close-binding",
+      },
+    });
+    expect(installation.statusCode).toBe(201);
+
+    const launch = await app.inject({
+      method: "POST",
+      url: "/launch-sessions",
+      headers: { authorization: `Bearer ${firstCredentials.access_token}` },
+      payload: {
+        game_id: "game-aurora",
+        game_version: "3",
+        fingerprint: "aurora-fingerprint-close-binding",
+        device_id: firstCredentials.device.id,
+        installation_id: installation.json().installation.id,
+      },
+    });
+    expect(launch.statusCode).toBe(201);
+    const sessionId = launch.json().session.id as string;
+
+    const secondLogin = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: "demo@lumatl.local",
+        password: "demo-password",
+        device_name: "Close binding B",
+        device_fingerprint: "device-fingerprint-close-binding-b",
+      },
+    });
+    expect(secondLogin.statusCode).toBe(200);
+    const secondAccessToken = secondLogin.json().access_token as string;
+
+    const crossDeviceClose = await app.inject({
+      method: "POST",
+      url: `/launch-sessions/${sessionId}/close`,
+      headers: { authorization: `Bearer ${secondAccessToken}` },
+    });
+    expect(crossDeviceClose.statusCode).toBe(404);
+    expect(crossDeviceClose.json()).toEqual({ error: "launch_session_not_found" });
+
+    const originatingDeviceClose = await app.inject({
+      method: "POST",
+      url: `/launch-sessions/${sessionId}/close`,
+      headers: { authorization: `Bearer ${firstCredentials.access_token}` },
+    });
+    expect(originatingDeviceClose.statusCode).toBe(200);
   });
 
   it("revokes the current access session and refresh token on logout", async () => {

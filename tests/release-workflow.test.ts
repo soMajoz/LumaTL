@@ -40,11 +40,37 @@ describe("release approval policy", () => {
       min_launcher_version: "0.1.0",
       provider_protocol: 1,
       launch_strategy: "renpy_bootstrap_named_pipe" as const,
-      signed_release_sha256: "signature",
+      signed_release_sha256: "a".repeat(64),
       status: "active" as const,
     };
     expect(negotiateAdapterCompatibility({ adapter, requireMetadata: true })).toEqual({ ok: false, error: "adapter_metadata_required" });
-    expect(negotiateAdapterCompatibility({ adapter, launcher_version: "0.1.0", adapter_id: adapter.adapter_id, adapter_version: adapter.adapter_version, requireMetadata: true })).toEqual({ ok: true, launcher_version: "0.1.0" });
+    expect(negotiateAdapterCompatibility({
+      adapter,
+      launcher_version: "0.1.0",
+      adapter_id: adapter.adapter_id,
+      adapter_version: adapter.adapter_version,
+      adapter_release_sha256: adapter.signed_release_sha256,
+      provider_protocol: adapter.provider_protocol,
+      requireMetadata: true,
+    })).toEqual({ ok: true, launcher_version: "0.1.0" });
+    expect(negotiateAdapterCompatibility({
+      adapter,
+      launcher_version: "0.1.0",
+      adapter_id: adapter.adapter_id,
+      adapter_version: adapter.adapter_version,
+      adapter_release_sha256: "b".repeat(64),
+      provider_protocol: adapter.provider_protocol,
+      requireMetadata: true,
+    })).toEqual({ ok: false, error: "adapter_release_mismatch" });
+    expect(negotiateAdapterCompatibility({
+      adapter,
+      launcher_version: "0.1.0",
+      adapter_id: adapter.adapter_id,
+      adapter_version: adapter.adapter_version,
+      adapter_release_sha256: adapter.signed_release_sha256,
+      provider_protocol: 2,
+      requireMetadata: true,
+    })).toEqual({ ok: false, error: "provider_protocol_mismatch" });
   });
   it("allows an assigned publisher to submit a draft for review", () => {
     expect(authorizeReleaseAction({

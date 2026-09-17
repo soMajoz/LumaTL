@@ -46,6 +46,7 @@ services:
     build:
       context: .
       dockerfile: apps/api-server/Dockerfile
+    init: true
     depends_on:
       postgres:
         condition: service_healthy
@@ -60,6 +61,7 @@ services:
       LUMATL_ALLOWED_ORIGINS: ${LUMATL_ALLOWED_ORIGINS:-http://localhost:3000}
       LUMATL_MANIFEST_PUBLIC_KEY: ${LUMATL_MANIFEST_PUBLIC_KEY:?set LUMATL_MANIFEST_PUBLIC_KEY}
       LUMATL_LOADER_UPDATE_PUBLIC_KEY: ${LUMATL_LOADER_UPDATE_PUBLIC_KEY:?set LUMATL_LOADER_UPDATE_PUBLIC_KEY}
+      LUMATL_RENPY_ADAPTER_RELEASE_SHA256: ${LUMATL_RENPY_ADAPTER_RELEASE_SHA256:?set LUMATL_RENPY_ADAPTER_RELEASE_SHA256}
       LUMATL_BILLING_WEBHOOK_SECRET: ${LUMATL_BILLING_WEBHOOK_SECRET:?set LUMATL_BILLING_WEBHOOK_SECRET}
       LUMATL_METRICS_TOKEN: ${LUMATL_METRICS_TOKEN:?set LUMATL_METRICS_TOKEN}
       LUMATL_S3_BUCKET: lumatl-artifacts
@@ -72,6 +74,12 @@ services:
       AWS_SECRET_ACCESS_KEY: ${LUMATL_STAGING_MINIO_PASSWORD}
     ports:
       - "4317:4317"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4317/ready').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
 
 volumes:
   lumatl-staging-postgres:

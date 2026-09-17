@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import type { GameInstallation, LaunchJournalEntry } from "@lumatl/shared-types";
+import { withTransaction, type TransactionClient } from "./transaction.js";
 
 export type InstallationRepositoryClient = {
   query(text: string, values?: readonly unknown[]): Promise<{ rows: readonly Record<string, unknown>[] }>;
@@ -45,4 +47,66 @@ export async function insertLaunchJournal(client: InstallationRepositoryClient, 
      VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
     [entry.id, entry.launch_session_id, entry.user_id, entry.stage, JSON.stringify(entry.details ?? {}), entry.created_at],
   );
+}
+
+export async function closeLaunchSessionWithJournal(
+  client: TransactionClient,
+  sessionId: string,
+  userId: string,
+  stage: "game_exited" | "failed" | "session_closed",
+  details: Record<string, unknown>,
+  closedAt: string,
+): Promise<boolean> {
+  return withTransaction(client, async (runner) => {
+    const closed = await runner.query(
+      `UPDATE launch_sessions
+          SET status = 'closed',
+              provider_token_hash = NULL,
+              artifact_issued_at = NULL,
+              expires_at = $3,
+              closed_at = COALESCE(closed_at, $3)
+        WHERE id = $1 AND user_id = $2 AND status = 'active'
+        RETURNING id`,
+      [sessionId, userId, closedAt],
+    );
+    if (closed.rows.length === 0) return false;
+
+    if (stage !== "session_closed") {
+      await insertLaunchJournal(runner, {
+        id: `journal-${randomUUID()}`,
+        launch_session_id: sessionId,
+        user_id: userId,
+        stage,
+        details,
+        created_at: closedAt,
+      });
+    }
+    await insertLaunchJournal(runner, {
+      id: `journal-${randomUUID()}`,
+      launch_session_id: sessionId,
+      user_id: userId,
+      stage: "session_closed",
+      details: { closed_by: stage === "session_closed" ? "client" : stage },
+      created_at: closedAt,
+    });
+    return true;
+  });
+}
+
+export async function recordActiveLaunchEvent(
+  client: TransactionClient,
+  entry: LaunchJournalEntry,
+): Promise<boolean> {
+  return withTransaction(client, async (runner) => {
+    const active = await runner.query(
+      `SELECT id
+         FROM launch_sessions
+        WHERE id = $1 AND user_id = $2 AND status = 'active' AND expires_at > NOW()
+        FOR UPDATE`,
+      [entry.launch_session_id, entry.user_id],
+    );
+    if (active.rows.length === 0) return false;
+    await insertLaunchJournal(runner, entry);
+    return true;
+  });
 }

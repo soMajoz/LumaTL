@@ -81,6 +81,9 @@ export class S3ArtifactRepository implements TranslationArtifactRepository {
       const body = (response as { Body?: S3ObjectBody }).Body;
       if (!body?.transformToString) throw new Error("S3 artifact body is unavailable");
       const persisted = JSON.parse(await body.transformToString()) as PersistedS3Artifact;
+      if (persisted.package_id !== packageId || persisted.manifest?.package_id !== packageId) {
+        throw new Error("S3 artifact package identity mismatch");
+      }
       if (!persisted.key_envelope) throw new Error("artifact key envelope is missing");
       return {
         package_id: persisted.package_id,
@@ -133,38 +136,45 @@ export class S3ArtifactRepository implements TranslationArtifactRepository {
     const body = (response as { Body?: S3ObjectBody }).Body;
     if (!body?.transformToString) throw new Error("S3 artifact body is unavailable");
     const persisted = JSON.parse(await body.transformToString()) as PersistedS3Artifact;
+    if (persisted.package_id !== packageId || persisted.manifest?.package_id !== packageId) {
+      throw new Error("S3 artifact package identity mismatch");
+    }
     if (!persisted.key_envelope || persisted.key_envelope.algorithm !== "aws-kms") throw new Error("artifact does not use an AWS KMS envelope");
     const dataKey = await this.unwrapKey(packageId, persisted.key_envelope);
-    const encrypted = await this.options.kmsClient.send(new EncryptCommand({
-      KeyId: targetKmsKeyId,
-      Plaintext: dataKey,
-      EncryptionContext: { package_id: packageId },
-    }));
-    const blob = (encrypted as { CiphertextBlob?: Uint8Array }).CiphertextBlob;
-    if (!blob) throw new Error("KMS did not return a ciphertext blob");
-    persisted.key_envelope = {
-      algorithm: "aws-kms",
-      key_id: targetKmsKeyId,
-      ciphertext_base64: Buffer.from(blob).toString("base64url"),
-    };
-    await this.options.client.send(new PutObjectCommand({
-      Bucket: this.options.bucket,
-      Key: this.objectKey(packageId),
-      Body: JSON.stringify(persisted),
-      ContentType: "application/json",
-      ServerSideEncryption: this.options.serverSideEncryption,
-      SSEKMSKeyId: targetKmsKeyId,
-      Metadata: {
-        package_id: packageId,
-        ciphertext_sha256: persisted.manifest.payload.ciphertext_sha256,
-      },
-    }));
+    try {
+      const encrypted = await this.options.kmsClient.send(new EncryptCommand({
+        KeyId: targetKmsKeyId,
+        Plaintext: dataKey,
+        EncryptionContext: { package_id: packageId },
+      }));
+      const blob = (encrypted as { CiphertextBlob?: Uint8Array }).CiphertextBlob;
+      if (!blob) throw new Error("KMS did not return a ciphertext blob");
+      persisted.key_envelope = {
+        algorithm: "aws-kms",
+        key_id: targetKmsKeyId,
+        ciphertext_base64: Buffer.from(blob).toString("base64url"),
+      };
+      await this.options.client.send(new PutObjectCommand({
+        Bucket: this.options.bucket,
+        Key: this.objectKey(packageId),
+        Body: JSON.stringify(persisted),
+        ContentType: "application/json",
+        ServerSideEncryption: this.options.serverSideEncryption,
+        SSEKMSKeyId: targetKmsKeyId,
+        Metadata: {
+          package_id: packageId,
+          ciphertext_sha256: persisted.manifest.payload.ciphertext_sha256,
+        },
+      }));
+    } finally {
+      dataKey.fill(0);
+    }
   }
 }
 
 function decodeMasterKey(value: string | undefined): Buffer {
   if (!value) throw new Error("LUMATL_ARTIFACT_MASTER_KEY is required");
-  const key = Buffer.from(value, "base64url");
+  const key = Buffer.from(value.trim(), "base64url");
   if (key.length !== 32) throw new Error("LUMATL_ARTIFACT_MASTER_KEY must be a base64url-encoded 32-byte key");
   return key;
 }

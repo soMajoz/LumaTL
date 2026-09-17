@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { normalizeGameVersion, type ProviderArtifactGrant, type TranslationPackageManifest, type TranslationPayload } from "@lumatl/shared-types";
+import { normalizeGameVersion, validateManifest, type EngineId, type ProviderArtifactGrant, type SubscriptionTier, type TranslationPackageManifest, type TranslationPayload } from "@lumatl/shared-types";
 import { decryptPayload, encryptPayload, unwrapDataKey, wrapDataKey } from "../../../tools/package-builder/src/index.js";
 
 export type StoredTranslationArtifact = {
@@ -15,6 +15,16 @@ export type TranslationArtifactRepository = {
   get(packageId: string): Promise<StoredTranslationArtifact | null>;
   put(input: { package_id: string; manifest: TranslationPackageManifest; ciphertext: Buffer; data_key: Buffer }): Promise<void>;
   delete(packageId: string): Promise<void>;
+};
+
+export type ProviderArtifactExpectation = {
+  package_id: string;
+  game_id: string;
+  engine: EngineId;
+  tier: SubscriptionTier;
+  required_game_version?: string;
+  requireSignature?: boolean;
+  verifySignature?: (manifest: TranslationPackageManifest) => boolean;
 };
 
 export function decodeBase64UrlStrict(value: string, maxBytes?: number): Buffer | null {
@@ -60,6 +70,9 @@ class FileArtifactRepository implements TranslationArtifactRepository {
   async get(packageId: string): Promise<StoredTranslationArtifact | null> {
     try {
       const persisted = JSON.parse(await readFile(this.path(packageId), "utf8")) as PersistedArtifact;
+      if (persisted.package_id !== packageId || persisted.manifest?.package_id !== packageId) {
+        throw new Error("file artifact package identity mismatch");
+      }
       if (!persisted.key_envelope) throw new Error("artifact key envelope is missing");
       if (persisted.key_envelope.algorithm !== "aes-256-gcm") throw new Error("aws-kms envelope requires the S3 repository");
       const dataKey = unwrapDataKey(persisted.key_envelope, this.masterKey);
@@ -103,7 +116,7 @@ class FileArtifactRepository implements TranslationArtifactRepository {
 
 function decodeMasterKey(value: string | undefined): Buffer {
   if (!value) throw new Error("LUMATL_ARTIFACT_MASTER_KEY is required outside test mode");
-  const key = Buffer.from(value, "base64url");
+  const key = Buffer.from(value.trim(), "base64url");
   if (key.length !== 32) throw new Error("LUMATL_ARTIFACT_MASTER_KEY must be a base64url-encoded 32-byte key");
   return key;
 }
@@ -119,6 +132,11 @@ export function createTranslationArtifactRepository(): TranslationArtifactReposi
     )
   ) return new MemoryArtifactRepository();
   return new FileArtifactRepository(process.env.LUMATL_ARTIFACT_ROOT ?? join(process.cwd(), "data", "artifacts"), decodeMasterKey(process.env.LUMATL_ARTIFACT_MASTER_KEY));
+}
+
+export function createFileTranslationArtifactRepository(root: string, masterKey: Buffer): TranslationArtifactRepository {
+  if (masterKey.length !== 32) throw new Error("file artifact repository requires a 32-byte master key");
+  return new FileArtifactRepository(root, Buffer.from(masterKey));
 }
 
 export function validateUploadedArtifact(input: {
@@ -152,23 +170,44 @@ export function validateUploadedArtifact(input: {
 export async function createProviderArtifact(
   packageId: string,
   repository: TranslationArtifactRepository,
+  expectation?: ProviderArtifactExpectation,
 ): Promise<ProviderArtifactGrant | null> {
   const record = await repository.get(packageId);
   if (!record) return null;
-  const plaintext = decryptPayload(record.ciphertext, record.manifest.payload, record.data_key);
   const launchKey = randomBytes(32);
+  let encryptedForLaunch: ReturnType<typeof encryptPayload> | undefined;
   try {
-    const encryptedForLaunch = encryptPayload(plaintext, launchKey);
-    const result = {
-      ciphertext_base64: encryptedForLaunch.ciphertext.toString("base64url"),
-      key_base64: launchKey.toString("base64url"),
-      payload: encryptedForLaunch.payload as TranslationPayload,
-    };
-    return result;
+    if (expectation) {
+      const manifestErrors = validateManifest(record.manifest);
+      const signatureValid = expectation.verifySignature ? expectation.verifySignature(record.manifest) : false;
+      const manifestMatches = record.package_id === expectation.package_id
+        && record.manifest.package_id === expectation.package_id
+        && record.manifest.game_id === expectation.game_id
+        && record.manifest.engine === expectation.engine
+        && record.manifest.tier === expectation.tier
+        && (expectation.required_game_version === undefined
+          || normalizeGameVersion(record.manifest.required_game_version) === normalizeGameVersion(expectation.required_game_version))
+        && (!expectation.requireSignature || signatureValid)
+        && (!expectation.verifySignature || signatureValid);
+      if (manifestErrors.length || !manifestMatches) {
+        throw new Error("translation artifact manifest does not match the authoritative release");
+      }
+    }
+    const plaintext = decryptPayload(record.ciphertext, record.manifest.payload, record.data_key);
+    try {
+      encryptedForLaunch = encryptPayload(plaintext, launchKey);
+      return {
+        ciphertext_base64: encryptedForLaunch.ciphertext.toString("base64url"),
+        key_base64: launchKey.toString("base64url"),
+        payload: encryptedForLaunch.payload as TranslationPayload,
+      };
+    } finally {
+      plaintext.fill(0);
+    }
   } finally {
-    plaintext.fill(0);
     record.ciphertext.fill(0);
     record.data_key.fill(0);
+    encryptedForLaunch?.ciphertext.fill(0);
     launchKey.fill(0);
   }
 }
@@ -190,7 +229,12 @@ const demoTranslationTables = new Map<string, Record<string, string>>([
 
 export async function seedDemoArtifacts(repository: TranslationArtifactRepository): Promise<void> {
   for (const [packageId, table] of demoTranslationTables) {
-    if (await repository.get(packageId)) continue;
+    const existing = await repository.get(packageId);
+    if (existing) {
+      existing.ciphertext.fill(0);
+      existing.data_key.fill(0);
+      continue;
+    }
     const dataKey = randomBytes(32);
     const encrypted = encryptPayload(Buffer.from(JSON.stringify(table), "utf8"), dataKey);
     const manifest: TranslationPackageManifest = {
@@ -206,6 +250,11 @@ export async function seedDemoArtifacts(repository: TranslationArtifactRepositor
       payload: encrypted.payload,
       signature: "demo-signature",
     };
-    await repository.put({ package_id: packageId, manifest, ciphertext: encrypted.ciphertext, data_key: dataKey });
+    try {
+      await repository.put({ package_id: packageId, manifest, ciphertext: encrypted.ciphertext, data_key: dataKey });
+    } finally {
+      dataKey.fill(0);
+      encrypted.ciphertext.fill(0);
+    }
   }
 }

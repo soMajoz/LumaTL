@@ -15,11 +15,16 @@ The API must fail closed in `NODE_ENV=production`. Provide:
 - `LUMATL_AUTH_SECRET` with at least 32 random characters
 - `LUMATL_MANIFEST_PUBLIC_KEY`
 - `LUMATL_LOADER_UPDATE_PUBLIC_KEY`
+- `LUMATL_RENPY_ADAPTER_RELEASE_SHA256` with the SHA-256 digest of the signed adapter release
 - `LUMATL_BILLING_WEBHOOK_SECRET`
 - `LUMATL_METRICS_TOKEN` with at least 32 random characters
 - `LUMATL_ALLOWED_ORIGINS`
 - `LUMATL_S3_BUCKET` plus either `LUMATL_S3_KMS_KEY_ID` or `LUMATL_ARTIFACT_MASTER_KEY`
 - S3 credentials through the deployment secret manager, never through Git
+
+`LUMATL_PROVIDER_GRANT_CLAIM_TIMEOUT_MS` defaults to 10 minutes. It controls recovery of
+database launch claims that never received a provider token; claims with a persisted
+provider token are never reclaimed.
 
 For the Windows launcher build, set `LUMATL_LOADER_UPDATE_PUBLIC_KEY_PEM` in the release runner. `apps/desktop-loader/src-tauri/build.rs` rejects a release build when this value is absent.
 
@@ -179,11 +184,19 @@ $env:LUMATL_STAGING_EMAIL = "staging-admin@example.com"
 $env:LUMATL_STAGING_PASSWORD = "<staging-password>"
 $env:LUMATL_STAGING_GAME_ID = "game-title"
 $env:LUMATL_STAGING_GAME_VERSION = "3"
+$env:LUMATL_STAGING_METRICS_TOKEN = "<same value as LUMATL_METRICS_TOKEN>"
+$env:LUMATL_STAGING_ADAPTER_RELEASE_SHA256 = "<same value as LUMATL_RENPY_ADAPTER_RELEASE_SHA256>"
 pnpm --filter @lumatl/staging-smoke build
 pnpm --filter @lumatl/staging-smoke smoke
 ```
 
 The script intentionally fails when any required environment variable is missing. It creates a short-lived launch session and checks that provider-grant replay is rejected.
+
+The same runner can be started manually from the Windows GitHub Actions workflow
+`.github/workflows/staging-smoke.yml`. It uses the `staging` environment secrets
+`LUMATL_STAGING_PASSWORD`, `LUMATL_METRICS_TOKEN`, and
+`LUMATL_RENPY_ADAPTER_RELEASE_SHA256`; it does not provision or mutate
+infrastructure.
 
 - apply migrations from an empty database;
 - restart API and confirm migration checksum idempotency;
@@ -199,6 +212,7 @@ The script intentionally fails when any required environment variable is missing
 - launch the Ren'Py fixture on Windows;
 - confirm bootstrap cleanup, heartbeat lease failure handling, provider shutdown, and plaintext zeroization path;
 - replay provider-grant and confirm rejection;
+- confirm provider-token revocation after terminal launch events and verify authenticated `/metrics` plus `x-request-id` correlation;
 - stop/restart API during an active session and confirm journal/housekeeping behavior;
 - restore the database and artifact object version, then repeat login and launch checks.
 

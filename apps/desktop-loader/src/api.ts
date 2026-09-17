@@ -34,6 +34,8 @@ export type RuntimeInfo = {
   launcher_version: string;
   adapter_id: string;
   adapter_version: string;
+  adapter_release_sha256: string;
+  provider_protocol: number;
   provider: string;
   strategy: string;
   translation_files_written: boolean;
@@ -119,6 +121,8 @@ export async function getRuntimeInfo(): Promise<RuntimeInfo> {
       launcher_version: "0.1.0",
       adapter_id: "renpy-memory-provider",
       adapter_version: "1.0.0",
+      adapter_release_sha256: "development-renpy-adapter-signature",
+      provider_protocol: 1,
       provider: "browser preview",
       strategy: "renpy_memory_provider",
       translation_files_written: false,
@@ -180,6 +184,8 @@ export async function createLaunchSession(input: { gameId: string; gameVersion: 
       launcher_version: runtime.launcher_version,
       adapter_id: runtime.adapter_id,
       adapter_version: runtime.adapter_version,
+      adapter_release_sha256: runtime.adapter_release_sha256,
+      provider_protocol: runtime.provider_protocol,
     }),
   });
 }

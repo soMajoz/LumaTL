@@ -8,15 +8,23 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use std::time::Duration;
+use zeroize::Zeroizing;
 
 mod provider;
 mod update;
+
+const ADAPTER_RELEASE_SHA256: &str = match option_env!("LUMATL_RENPY_ADAPTER_RELEASE_SHA256") {
+    Some(value) => value,
+    None => "development-renpy-adapter-signature",
+};
 
 #[derive(Serialize)]
 struct RuntimeInfo {
     launcher_version: &'static str,
     adapter_id: &'static str,
     adapter_version: &'static str,
+    adapter_release_sha256: &'static str,
+    provider_protocol: u8,
     provider: &'static str,
     strategy: &'static str,
     translation_files_written: bool,
@@ -29,6 +37,8 @@ fn runtime_info() -> RuntimeInfo {
         launcher_version: env!("CARGO_PKG_VERSION"),
         adapter_id: "renpy-memory-provider",
         adapter_version: "1.0.0",
+        adapter_release_sha256: ADAPTER_RELEASE_SHA256,
+        provider_protocol: 1,
         provider: "LumaTL local provider",
         strategy: "renpy_memory_provider",
         translation_files_written: false,
@@ -238,7 +248,7 @@ fn verify_game_folder_internal(
             reasons.push(format!("invalid identity rule path: {relative}"));
             continue;
         }
-        if !path.join(relative_path).exists() {
+        if !path.join(relative_path).is_file() {
             reasons.push(format!("missing required game file: {relative}"));
         }
     }
@@ -432,6 +442,7 @@ fn register_game_installation(
     _expected_executable_names: Option<Vec<String>>,
     _required_relative_paths: Option<Vec<String>>,
 ) -> Result<InstallationHandle, String> {
+    let access_token = Zeroizing::new(access_token);
     let identity = provider::fetch_game_identity(&api_base_url, &access_token, &game_id)?;
     if identity.game_id != game_id {
         return Err("game identity response does not match the selected title".to_string());
@@ -534,13 +545,13 @@ fn launch_game_internal(
     executable: String,
     provider: provider::ProviderHandle,
     pipe_name: String,
-    session_token: String,
+    session_token: Zeroizing<String>,
     expected_version: String,
     expected_fingerprint: Option<String>,
     expected_executable_names: Vec<String>,
     required_relative_paths: Vec<String>,
     api_base_url: String,
-    access_token: String,
+    access_token: Zeroizing<String>,
     launch_session_id: String,
 ) -> Result<GameLaunchHandle, String> {
     if !pipe_name.starts_with(r"\\.\pipe\") || session_token.trim().is_empty() {
@@ -565,7 +576,7 @@ fn launch_game_internal(
     let mut child = match Command::new(&executable)
         .current_dir(&root)
         .env("LUMATL_PIPE_NAME", &pipe_name)
-        .env("LUMATL_SESSION_TOKEN", &session_token)
+        .env("LUMATL_SESSION_TOKEN", session_token.as_str())
         .spawn()
     {
         Ok(child) => child,
@@ -585,10 +596,11 @@ fn launch_game_internal(
             &access_token,
             &launch_session_id,
             "game_started",
-            Some(&provider_session_token),
+            Some(provider_session_token.as_str()),
         );
         let mut missed_heartbeats = 0u8;
         let mut failed_lease = false;
+        let mut terminal_stage = "game_exited";
         loop {
             match child.try_wait() {
                 Ok(Some(_status)) => break,
@@ -599,7 +611,7 @@ fn launch_game_internal(
                         &access_token,
                         &launch_session_id,
                         "heartbeat",
-                        Some(&provider_session_token),
+                        Some(provider_session_token.as_str()),
                     ) {
                         missed_heartbeats = 0;
                     } else {
@@ -611,14 +623,21 @@ fn launch_game_internal(
                                 &access_token,
                                 &launch_session_id,
                                 "failed",
-                                Some(&provider_session_token),
+                                Some(provider_session_token.as_str()),
                             );
                             failed_lease = true;
                             break;
                         }
                     }
                 }
-                Err(_) => break,
+                Err(_) => {
+                    // A failed wait is not evidence that the game exited. Kill
+                    // the child defensively and close the launch as failed so
+                    // the server does not record a false clean exit.
+                    let _ = child.kill();
+                    terminal_stage = "failed";
+                    break;
+                }
             }
         }
         let _ = fs::remove_file(cleanup_bootstrap);
@@ -629,8 +648,8 @@ fn launch_game_internal(
                 &api_base_url,
                 &access_token,
                 &launch_session_id,
-                "game_exited",
-                Some(&provider_session_token),
+                terminal_stage,
+                Some(provider_session_token.as_str()),
             );
         }
     });
@@ -654,6 +673,7 @@ fn launch_translated_game(
     _expected_executable_names: Option<Vec<String>>,
     _required_relative_paths: Option<Vec<String>>,
 ) -> Result<GameLaunchHandle, String> {
+    let access_token = Zeroizing::new(access_token);
     let launch_identity =
         provider::fetch_launch_identity(&api_base_url, &access_token, &launch_session_id)?;
     if launch_identity.game_id != game_id {
@@ -679,10 +699,8 @@ fn launch_translated_game(
         return Err(verification.reasons.join("; "));
     }
     let grant = provider::fetch_provider_grant(&api_base_url, &access_token, &launch_session_id)?;
-    let provider = match provider::start(
-        grant.provider_session_token.clone(),
-        grant.provider_artifact,
-    ) {
+    let provider_session_token = Zeroizing::new(grant.provider_session_token);
+    let provider = match provider::start(provider_session_token.clone(), grant.provider_artifact) {
         Ok(provider) => provider,
         Err(error) => {
             provider::post_launch_event(
@@ -700,7 +718,7 @@ fn launch_translated_game(
         &access_token,
         &launch_session_id,
         "provider_started",
-        Some(&grant.provider_session_token),
+        Some(provider_session_token.as_str()),
     );
     let provider_pipe_name = provider.pipe_name.clone();
     let provider_for_launch = provider.clone();
@@ -709,7 +727,7 @@ fn launch_translated_game(
         executable,
         provider_for_launch,
         provider_pipe_name,
-        grant.provider_session_token,
+        provider_session_token,
         game_version,
         fingerprint,
         expected_executable_names,
@@ -754,10 +772,14 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_steam_library_paths, prepare_bootstrap, LUMATL_BOOTSTRAP};
-    use std::fs::{create_dir_all, read_to_string, remove_dir_all, write};
+    use super::{
+        launch_game_internal, parse_steam_library_paths, prepare_bootstrap,
+        verify_game_folder_internal, LUMATL_BOOTSTRAP,
+    };
+    use std::fs::{copy, create_dir_all, read_to_string, remove_dir_all, write};
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
+    use zeroize::Zeroizing;
 
     #[test]
     fn parses_user_steam_library_paths_without_scanning_other_roots() {
@@ -822,6 +844,150 @@ mod tests {
         write(&bootstrap, b"foreign bootstrap").unwrap();
         assert!(prepare_bootstrap(&root).unwrap_err().contains("non-LumaTL"));
         assert_eq!(read_to_string(bootstrap).unwrap(), "foreign bootstrap");
+        remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_a_directory_used_as_a_required_identity_file() {
+        let root = std::env::temp_dir().join(format!(
+            "lumatl-identity-directory-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        create_dir_all(root.join("game").join("identity.marker")).unwrap();
+        write(
+            root.join("game").join("script.rpy"),
+            "label start:\n    return\n",
+        )
+        .unwrap();
+        write(root.join("version.txt"), "3\n").unwrap();
+        write(root.join("Aurora.sh"), "#!/bin/sh\n").unwrap();
+        let result = super::verify_game_folder_internal(
+            &root,
+            Some("3"),
+            None,
+            &["Aurora.sh".to_string()],
+            &["game/identity.marker".to_string()],
+        );
+        assert!(!result.accepted);
+        assert!(result
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("missing required game file")));
+        remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn launches_a_verified_windows_process_and_cleans_runtime_state() {
+        use aes_gcm::aead::{Aead, KeyInit};
+        use aes_gcm::{Aes256Gcm, Nonce};
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine;
+        use sha2::{Digest, Sha256};
+        use std::thread::sleep;
+        use std::time::Duration;
+
+        let root = std::env::temp_dir().join(format!(
+            "lumatl-native-launch-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        create_dir_all(root.join("game")).unwrap();
+        write(
+            root.join("game").join("script.rpy"),
+            "label start:\n    return\n",
+        )
+        .unwrap();
+        write(root.join("game").join("version.txt"), "3\n").unwrap();
+        write(root.join("game").join("identity.marker"), "fixture\n").unwrap();
+
+        // `where.exe` exits immediately without arguments and is a safe,
+        // signed Windows process for exercising the native lifecycle without
+        // shipping an executable or any original game files.
+        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        let executable = root.join("Aurora.exe");
+        copy(
+            PathBuf::from(system_root)
+                .join("System32")
+                .join("where.exe"),
+            &executable,
+        )
+        .expect("Windows where.exe must be available");
+
+        let plaintext = serde_json::to_vec(&serde_json::json!({
+            "Welcome": "Добро пожаловать"
+        }))
+        .unwrap();
+        let key = [7u8; 32];
+        let nonce = [9u8; 12];
+        let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
+        let encrypted = cipher
+            .encrypt(Nonce::from_slice(&nonce), plaintext.as_ref())
+            .unwrap();
+        let ciphertext_len = encrypted.len() - 16;
+        let ciphertext = &encrypted[..ciphertext_len];
+        let auth_tag = &encrypted[ciphertext_len..];
+        let artifact = crate::provider::ProviderArtifact {
+            ciphertext_base64: URL_SAFE_NO_PAD.encode(ciphertext),
+            key_base64: URL_SAFE_NO_PAD.encode(key),
+            payload: crate::provider::ProviderPayload {
+                algorithm: "aes-256-gcm".to_string(),
+                nonce: URL_SAFE_NO_PAD.encode(nonce),
+                auth_tag: URL_SAFE_NO_PAD.encode(auth_tag),
+                ciphertext_sha256: format!("{:x}", Sha256::digest(ciphertext)),
+                size: ciphertext.len(),
+            },
+        };
+        let provider =
+            crate::provider::start(Zeroizing::new("provider-native-test".to_string()), artifact)
+                .expect("native provider should decrypt the fixture artifact");
+        let provider_pipe_name = provider.pipe_name.clone();
+
+        let verification = verify_game_folder_internal(
+            &root,
+            Some("3"),
+            None,
+            &["Aurora.exe".to_string()],
+            &["game/identity.marker".to_string()],
+        );
+        assert!(verification.accepted, "{:?}", verification.reasons);
+        let fingerprint = verification.fingerprint.clone();
+        let bootstrap = root.join("game").join("zz_lumatl_bootstrap.rpy");
+
+        let launch = launch_game_internal(
+            root.to_string_lossy().to_string(),
+            executable.to_string_lossy().to_string(),
+            provider.clone(),
+            provider_pipe_name,
+            Zeroizing::new("provider-native-test".to_string()),
+            "3".to_string(),
+            fingerprint,
+            vec!["Aurora.exe".to_string()],
+            vec!["game/identity.marker".to_string()],
+            "https://127.0.0.1:1".to_string(),
+            Zeroizing::new("access-token".to_string()),
+            "launch-native-test".to_string(),
+        )
+        .expect("verified Windows process should launch");
+
+        assert!(launch.process_id > 0);
+        assert!(bootstrap.exists());
+        for _ in 0..50 {
+            if !bootstrap.exists() {
+                break;
+            }
+            sleep(Duration::from_millis(100));
+        }
+        assert!(
+            !bootstrap.exists(),
+            "temporary bootstrap was not cleaned up"
+        );
+        assert!(!root.join("game").join("zz_lumatl_bootstrap.rpyc").exists());
         remove_dir_all(root).unwrap();
     }
 }

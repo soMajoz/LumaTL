@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { InMemoryRateLimiter, positiveEnvNumber } from "../apps/api-server/src/rate-limit";
+import { actorRateLimitIdentity, InMemoryRateLimiter, positiveEnvNumber } from "../apps/api-server/src/rate-limit";
 import { consumePersistentRateLimit } from "../apps/api-server/src/db/rate-limit-repository";
 
 describe("rate limiting", () => {
@@ -24,6 +24,11 @@ describe("rate limiting", () => {
     expect(positiveEnvNumber({ LIMIT: "12" }, "LIMIT", 5)).toBe(12);
     expect(positiveEnvNumber({ LIMIT: "0" }, "LIMIT", 5)).toBe(5);
     expect(positiveEnvNumber({}, "LIMIT", 5)).toBe(5);
+  });
+
+  it("keeps actor identity stable across access-token rotation", () => {
+    expect(actorRateLimitIdentity("user-1", "device-1")).toBe("actor:user-1:device-1");
+    expect(actorRateLimitIdentity("user-1", "device-1")).toBe(actorRateLimitIdentity("user-1", "device-1"));
   });
 
   it("uses an atomic parameterized persistent counter", async () => {

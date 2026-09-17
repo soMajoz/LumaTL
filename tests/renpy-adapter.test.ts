@@ -94,6 +94,8 @@ describe("Ren'Py adapter", () => {
     expect(bootstrap).toContain("LUMATL_SESSION_TOKEN");
     expect(bootstrap).toContain('pipe\\\\');
     expect(bootstrap).toContain('"protocol": 1');
+    expect(bootstrap).toContain('"type": "hello"');
+    expect(bootstrap).toContain('ready.get("type")');
     expect(bootstrap).not.toContain("urllib.request");
   });
 });

@@ -1,6 +1,7 @@
 import type { EngineAdapterDescriptor, EngineId } from "@lumatl/shared-types";
 
 export const currentLauncherVersion = "0.1.0";
+const DEVELOPMENT_ADAPTER_RELEASE_SHA256 = "development-renpy-adapter-signature";
 
 export const engineAdapters: readonly EngineAdapterDescriptor[] = [
   {
@@ -10,7 +11,7 @@ export const engineAdapters: readonly EngineAdapterDescriptor[] = [
     min_launcher_version: "0.1.0",
     provider_protocol: 1,
     launch_strategy: "renpy_bootstrap_named_pipe",
-    signed_release_sha256: "development-renpy-adapter-signature",
+    signed_release_sha256: process.env.LUMATL_RENPY_ADAPTER_RELEASE_SHA256?.trim().toLowerCase() || DEVELOPMENT_ADAPTER_RELEASE_SHA256,
     status: "active",
   },
 ];
@@ -36,16 +37,18 @@ export function isVersionAtLeast(current: string, minimum: string): boolean {
 
 export type AdapterCompatibilityResult =
   | { ok: true; launcher_version: string }
-  | { ok: false; error: "adapter_metadata_required" | "adapter_mismatch" | "adapter_update_required" | "launcher_update_required"; required_adapter_version?: string; min_launcher_version?: string };
+  | { ok: false; error: "adapter_metadata_required" | "adapter_mismatch" | "adapter_release_mismatch" | "provider_protocol_mismatch" | "adapter_update_required" | "launcher_update_required"; required_adapter_version?: string; min_launcher_version?: string };
 
 export function negotiateAdapterCompatibility(input: {
   adapter: EngineAdapterDescriptor;
   launcher_version?: string;
   adapter_id?: string;
   adapter_version?: string;
+  adapter_release_sha256?: string;
+  provider_protocol?: number;
   requireMetadata: boolean;
 }): AdapterCompatibilityResult {
-  if (input.requireMetadata && (!input.launcher_version || !input.adapter_id || !input.adapter_version)) {
+  if (input.requireMetadata && (!input.launcher_version || !input.adapter_id || !input.adapter_version || !input.adapter_release_sha256 || input.provider_protocol === undefined)) {
     return { ok: false, error: "adapter_metadata_required" };
   }
   if (input.adapter_id && input.adapter_id !== input.adapter.adapter_id) {
@@ -53,6 +56,15 @@ export function negotiateAdapterCompatibility(input: {
   }
   if (input.adapter_version && input.adapter_version !== input.adapter.adapter_version) {
     return { ok: false, error: "adapter_update_required", required_adapter_version: input.adapter.adapter_version };
+  }
+  if (
+    input.adapter_release_sha256
+    && input.adapter_release_sha256.trim().toLowerCase() !== input.adapter.signed_release_sha256.trim().toLowerCase()
+  ) {
+    return { ok: false, error: "adapter_release_mismatch" };
+  }
+  if (input.provider_protocol !== undefined && input.provider_protocol !== input.adapter.provider_protocol) {
+    return { ok: false, error: "provider_protocol_mismatch" };
   }
   const launcherVersion = input.launcher_version?.trim() || currentLauncherVersion;
   if (!isVersionAtLeast(launcherVersion, input.adapter.min_launcher_version)) {

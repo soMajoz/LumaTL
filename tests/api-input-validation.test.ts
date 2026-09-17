@@ -120,6 +120,19 @@ describe("API request input validation", () => {
     });
     expect(launch.statusCode).toBe(400);
 
+    const malformedProtocol = await app.inject({
+      method: "POST",
+      url: "/launch-sessions",
+      headers: { authorization: `Bearer ${userToken}` },
+      payload: {
+        game_id: "game-aurora",
+        game_version: "3",
+        device_id: "device-not-real",
+        provider_protocol: "one",
+      },
+    });
+    expect(malformedProtocol.statusCode).toBe(400);
+
     const billing = await app.inject({
       method: "POST",
       url: "/billing/webhooks/stripe",

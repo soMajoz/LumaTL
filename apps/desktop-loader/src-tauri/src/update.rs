@@ -10,9 +10,10 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAX_UPDATE_SIZE: u64 = 512 * 1024 * 1024;
+const UPDATE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const EMBEDDED_UPDATE_PUBLIC_KEY: Option<&str> = option_env!("LUMATL_LOADER_UPDATE_PUBLIC_KEY_PEM");
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -185,6 +186,7 @@ fn fetch_update_manifest(api_base_url: &str) -> Result<LoaderUpdateCheck, String
         return Err("loader update API URL must use HTTPS".to_string());
     }
     let envelope = ureq::get(&format!("{api_base_url}/updates/loader"))
+        .timeout(UPDATE_REQUEST_TIMEOUT)
         .call()
         .map_err(|error| format!("could not check loader updates: {error}"))?
         .into_json::<LoaderUpdateEnvelope>()
@@ -235,6 +237,7 @@ fn installer_extension(manifest: &LoaderUpdateManifest) -> Result<String, String
 
 fn download_file(manifest: &LoaderUpdateManifest, destination: &Path) -> Result<(), String> {
     let response = ureq::get(&manifest.download_url)
+        .timeout(UPDATE_REQUEST_TIMEOUT)
         .call()
         .map_err(|error| format!("could not download loader update: {error}"))?;
     if let Some(content_length) = response.header("content-length") {

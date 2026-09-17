@@ -25,6 +25,7 @@ describe("release workflow migration", () => {
       { id: "011_auth_revocation", file: "migrations/011_auth_revocation.sql" },
       { id: "012_rate_limit_windows", file: "migrations/012_rate_limit_windows.sql" },
       { id: "013_bug_report_resolution", file: "migrations/013_bug_report_resolution.sql" },
+      { id: "014_provider_token_retention", file: "migrations/014_provider_token_retention.sql" },
     ]);
   });
 
@@ -142,5 +143,15 @@ describe("release workflow migration", () => {
     expect(rateLimitSql).toContain("CREATE TABLE IF NOT EXISTS api_rate_limit_windows");
     expect(rateLimitSql).toContain("bucket_key TEXT PRIMARY KEY");
     expect(rateLimitSql).toContain("request_count INTEGER NOT NULL");
+  });
+
+  it("removes persisted provider token hashes after launch termination", () => {
+    const providerTokenSql = readMigration("014_provider_token_retention.sql");
+    expect(providerTokenSql).toContain("ALTER COLUMN provider_token_hash DROP NOT NULL");
+    expect(providerTokenSql).toContain("provider_token_hash = NULL");
+    expect(providerTokenSql).toContain("artifact_issued_at = NULL");
+    expect(providerTokenSql).toContain("status = 'active' AND expires_at <= NOW()");
+    expect(providerTokenSql).toContain("WHERE status <> 'active'");
+    expect(providerTokenSql).toContain("OR artifact_issued_at IS NULL");
   });
 });

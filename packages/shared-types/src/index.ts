@@ -657,13 +657,17 @@ export function isValidPackagePath(path: string): boolean {
   return path.split("/").every((segment) => segment.length > 0 && segment !== ".");
 }
 
+export function isValidPackageId(value: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/.test(value);
+}
+
 export function validateManifest(manifest: TranslationPackageManifest): string[] {
   const errors: string[] = [];
   const candidate = manifest !== null && typeof manifest === "object" && !Array.isArray(manifest)
     ? manifest as unknown as Record<string, unknown>
     : null;
   if (!candidate) return ["manifest must be an object"];
-  if (typeof candidate.package_id !== "string" || !candidate.package_id.trim() || candidate.package_id.length > 256) errors.push("package_id is required");
+  if (typeof candidate.package_id !== "string" || !isValidPackageId(candidate.package_id.trim())) errors.push("package_id is invalid");
   if (typeof candidate.game_id !== "string" || !candidate.game_id.trim() || candidate.game_id.length > 160) errors.push("game_id is required");
   if (candidate.engine !== "renpy") errors.push("unsupported engine");
   if (typeof candidate.signature !== "string" || !candidate.signature.trim()) errors.push("signature is required");
@@ -701,6 +705,9 @@ export function validateManifest(manifest: TranslationPackageManifest): string[]
 }
 
 export const providerProtocolVersion = 1 as const;
+export const providerProtocolMaxFrameBytes = 1024 * 1024;
+export const providerProtocolMaxTextBytes = 64 * 1024;
+export const providerProtocolMaxRequestIdBytes = 256;
 
 export type ProviderRequest =
   | { protocol: typeof providerProtocolVersion; type: "hello"; session_token: string }
@@ -713,7 +720,7 @@ export type ProviderResponse =
   | { protocol: typeof providerProtocolVersion; type: "ready" }
   | { protocol: typeof providerProtocolVersion; type: "health"; status: "ok" }
   | { protocol: typeof providerProtocolVersion; type: "translation"; request_id: string; text: string }
-  | { protocol: typeof providerProtocolVersion; type: "error"; code: "invalid_frame" | "unauthorized" | "unsupported_protocol" | "not_ready" | "internal_error"; request_id?: string }
+  | { protocol: typeof providerProtocolVersion; type: "error"; code: "invalid_frame" | "unauthorized" | "unsupported_protocol" | "not_ready" | "handshake_required" | "duplicate_hello" | "internal_error"; request_id?: string }
   | { protocol: typeof providerProtocolVersion; type: "shutdown_ack" };
 
 export function serializeProviderFrame(message: ProviderRequest | ProviderResponse): string {
@@ -721,12 +728,28 @@ export function serializeProviderFrame(message: ProviderRequest | ProviderRespon
 }
 
 export function parseProviderRequest(frame: string): ProviderRequest | null {
-  if (!frame.endsWith("\n") || frame.slice(0, -1).includes("\n")) return null;
+  if (
+    !frame.endsWith("\n")
+    || frame.slice(0, -1).includes("\n")
+    || Buffer.byteLength(frame, "utf8") > providerProtocolMaxFrameBytes
+  ) return null;
   try {
     const value = JSON.parse(frame.slice(0, -1)) as Partial<ProviderRequest>;
-    if (value.protocol !== providerProtocolVersion || typeof value.type !== "string" || typeof value.session_token !== "string" || !value.session_token) return null;
+    if (
+      value.protocol !== providerProtocolVersion
+      || typeof value.type !== "string"
+      || typeof value.session_token !== "string"
+      || !value.session_token
+      || Buffer.byteLength(value.session_token, "utf8") > providerProtocolMaxTextBytes
+    ) return null;
     if (value.type === "hello" || value.type === "health" || value.type === "shutdown") return value as ProviderRequest;
-    if (value.type === "translate" && typeof value.request_id === "string" && typeof value.text === "string") return value as ProviderRequest;
+    if (
+      value.type === "translate"
+      && typeof value.request_id === "string"
+      && Buffer.byteLength(value.request_id, "utf8") <= providerProtocolMaxRequestIdBytes
+      && typeof value.text === "string"
+      && Buffer.byteLength(value.text, "utf8") <= providerProtocolMaxTextBytes
+    ) return value as ProviderRequest;
     return null;
   } catch {
     return null;
