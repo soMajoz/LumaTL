@@ -194,7 +194,7 @@ function GameModal({ game, onClose }: { game: Game; onClose: () => void }) {
         return;
       }
       const result = await createLaunchSession({ gameId: game.id, gameVersion: fresh.detected_version, fingerprint: fresh.fingerprint ?? undefined, installationId: verified.installationId });
-      const launched = await startProvider(result.session.id, verified.path, verified.executable, fresh.detected_version, fresh.fingerprint ?? undefined, result.identity_rules ?? game.identityRules);
+      const launched = await startProvider(game.id, result.session.id, verified.path, verified.executable, fresh.detected_version, fresh.fingerprint ?? undefined, result.identity_rules ?? game.identityRules);
       setStatus(`Online check passed · release ${result.release.id} selected automatically · game process ${launched.process_id}`);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Online launch check failed.");

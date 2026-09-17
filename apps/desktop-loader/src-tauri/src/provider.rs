@@ -68,6 +68,27 @@ pub struct InstallationRecord {
     pub id: String,
 }
 
+#[derive(Deserialize)]
+pub struct GameIdentityResponse {
+    pub game_id: String,
+    pub identity_rules: GameIdentityRules,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct GameIdentityRules {
+    #[serde(default)]
+    pub executable_names: Vec<String>,
+    #[serde(default)]
+    pub required_files: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct LaunchIdentityResponse {
+    pub game_id: String,
+    pub game_version: String,
+    pub identity_rules: GameIdentityRules,
+}
+
 pub(crate) fn is_allowed_api_url(url: &str) -> bool {
     let url = url.trim_end_matches('/');
     if url.is_empty() || url.contains(['\r', '\n']) {
@@ -174,6 +195,58 @@ pub fn register_installation(
         .into_json::<InstallationResponse>()
         .map(|response| response.installation)
         .map_err(|error| format!("could not decode installation registration: {error}"))
+}
+
+pub fn fetch_game_identity(
+    api_base_url: &str,
+    access_token: &str,
+    game_id: &str,
+) -> Result<GameIdentityResponse, String> {
+    if !is_allowed_api_url(api_base_url)
+        || access_token.trim().is_empty()
+        || access_token.contains(['\r', '\n'])
+        || !is_safe_path_segment(game_id)
+    {
+        return Err("game identity request is invalid".to_string());
+    }
+    let url = format!(
+        "{}/games/{}/identity",
+        api_base_url.trim_end_matches('/'),
+        game_id
+    );
+    ureq::get(&url)
+        .set("Authorization", &format!("Bearer {access_token}"))
+        .set("X-LumaTL-Native", "1")
+        .call()
+        .map_err(|error| format!("could not fetch game identity rules: {error}"))?
+        .into_json::<GameIdentityResponse>()
+        .map_err(|error| format!("could not decode game identity rules: {error}"))
+}
+
+pub fn fetch_launch_identity(
+    api_base_url: &str,
+    access_token: &str,
+    launch_session_id: &str,
+) -> Result<LaunchIdentityResponse, String> {
+    if !is_allowed_api_url(api_base_url)
+        || access_token.trim().is_empty()
+        || access_token.contains(['\r', '\n'])
+        || !is_safe_path_segment(launch_session_id)
+    {
+        return Err("launch identity request is invalid".to_string());
+    }
+    let url = format!(
+        "{}/launch-sessions/{}/identity",
+        api_base_url.trim_end_matches('/'),
+        launch_session_id
+    );
+    ureq::get(&url)
+        .set("Authorization", &format!("Bearer {access_token}"))
+        .set("X-LumaTL-Native", "1")
+        .call()
+        .map_err(|error| format!("could not fetch launch identity rules: {error}"))?
+        .into_json::<LaunchIdentityResponse>()
+        .map_err(|error| format!("could not decode launch identity rules: {error}"))
 }
 
 pub fn post_launch_event(

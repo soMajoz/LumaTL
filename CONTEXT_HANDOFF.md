@@ -94,6 +94,7 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 - Provider stop signal wakes blocked pipe lifecycle and zeroizes translation map, keys, plaintext buffers, and session token.
 - Native runtime reports launcher version, adapter id, and adapter version.
 - Server rejects incompatible launcher/adapter versions.
+- Native installation and launch identity rules are fetched from authoritative native-only API endpoints; React-provided rules are not trusted for registration or launch.
 - Native provider HTTP calls fail closed to HTTPS in release builds, allow only loopback HTTP in debug, and reject path/header injection.
 - Native signed launcher update flow verifies embedded RSA public key, manifest signature, HTTPS, version/minimum version, installer extension, 512 MiB maximum, and SHA-256 before starting MSI/EXE.
 - Release Tauri builds fail if `LUMATL_LOADER_UPDATE_PUBLIC_KEY_PEM` is missing.
@@ -134,9 +135,11 @@ GET  /games/:id/translation
 GET  /games/:id/sources
 POST /games/:id/sources
 POST /games/:id/installations
+GET  /games/:id/identity
 GET  /installations
 
 POST /launch-sessions
+GET  /launch-sessions/:id/identity
 POST /launch-sessions/:id/provider-grant
 POST /launch-sessions/:id/events
 POST /launch-sessions/:id/close
@@ -176,7 +179,7 @@ POST /chat/threads/:id/messages
 
 Latest local verification:
 
-- `pnpm test`: 33 test files, 121 tests passed.
+- `pnpm test`: 33 test files, 122 tests passed.
 - Current post-checkpoint target includes strict API/shared input validation, exact-installation launch enforcement, translator source proposals, multi-category catalog hydration, explicit launcher candidate confirmation, provider URL/path hardening, and staging smoke installation registration.
 - `pnpm typecheck`: passed.
 - `pnpm build`: API, admin panel, website, desktop, package-builder, and Ren'Py inspector passed.

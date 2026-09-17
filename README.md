@@ -57,7 +57,9 @@ POST /launch-sessions/:id/provider-grant   # native host only, one-time
 POST /launch-sessions/:id/close
 GET  /installations
 POST /games/:id/installations    # native verification path only
+GET  /games/:id/identity         # native verification path only
 POST /launch-sessions/:id/events
+GET  /launch-sessions/:id/identity # native verification path only
 GET  /catalog/taxonomy
 GET  /games/:id/sources
 POST /games/:id/sources

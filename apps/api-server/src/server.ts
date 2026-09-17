@@ -1458,6 +1458,17 @@ app.get("/games/:id", async (request, reply) => {
   if (!game) return reply.code(404).send({ error: "game_not_found" });
   return { game };
 });
+app.get("/games/:id/identity", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  if (request.headers["x-lumatl-native"] !== "1") return reply.code(403).send({ error: "native_verification_required" });
+  const gameId = (request.params as { id: string }).id;
+  const game = catalogForTierFromStore(auth.user.subscription_tier, catalogStore).find((candidate) => candidate.id === gameId);
+  if (!game) return reply.code(404).send({ error: "game_not_found" });
+  const identityErrors = validateGameIdentityRules(game.identity_rules);
+  if (identityErrors.length) return reply.code(409).send({ error: "game_identity_rules_required", details: identityErrors });
+  return { game_id: game.id, identity_rules: game.identity_rules };
+});
 app.post("/launch-sessions", async (request, reply) => {
   const auth = authenticatedRequest(request);
   if (!auth) return reply.code(401).send({ error: "authentication_required" });
@@ -1545,6 +1556,24 @@ app.post("/launch-sessions", async (request, reply) => {
     identity_rules: launchGame.identity_rules,
     online_check: { required: true, verified: true },
   });
+});
+app.get("/launch-sessions/:id/identity", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  if (request.headers["x-lumatl-native"] !== "1") return reply.code(403).send({ error: "native_verification_required" });
+  const sessionId = (request.params as { id: string }).id;
+  const session = authStore.launchSessions.get(sessionId);
+  if (!session || session.user_id !== auth.user.id || session.device_id !== auth.device.id) return reply.code(404).send({ error: "launch_session_not_found" });
+  if (session.status !== "active" || Date.parse(session.expires_at) <= Date.now()) return reply.code(409).send({ error: "launch_session_expired" });
+  const game = catalogStore.games.get(session.game_id);
+  if (!game) return reply.code(404).send({ error: "game_not_found" });
+  const identityErrors = validateGameIdentityRules(game.identity_rules);
+  if (identityErrors.length) return reply.code(409).send({ error: "game_identity_rules_required", details: identityErrors });
+  return {
+    game_id: game.id,
+    game_version: session.game_version,
+    identity_rules: game.identity_rules,
+  };
 });
 app.post("/launch-sessions/:id/events", async (request, reply) => {
   const sessionId = (request.params as { id: string }).id;

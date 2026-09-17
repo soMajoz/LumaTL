@@ -429,13 +429,17 @@ fn register_game_installation(
     executable: String,
     expected_version: String,
     expected_fingerprint: String,
-    expected_executable_names: Option<Vec<String>>,
-    required_relative_paths: Option<Vec<String>>,
+    _expected_executable_names: Option<Vec<String>>,
+    _required_relative_paths: Option<Vec<String>>,
 ) -> Result<InstallationHandle, String> {
+    let identity = provider::fetch_game_identity(&api_base_url, &access_token, &game_id)?;
+    if identity.game_id != game_id {
+        return Err("game identity response does not match the selected title".to_string());
+    }
+    let executable_names = identity.identity_rules.executable_names;
+    let required_paths = identity.identity_rules.required_files;
     let (root, executable_path) =
         canonicalize_launch_target(Path::new(&game_path), Path::new(&executable))?;
-    let executable_names = expected_executable_names.unwrap_or_default();
-    let required_paths = required_relative_paths.unwrap_or_default();
     let verification = verify_game_folder_internal(
         &root,
         Some(&expected_version),
@@ -642,21 +646,34 @@ fn launch_translated_game(
     api_base_url: String,
     access_token: String,
     launch_session_id: String,
+    game_id: String,
     game_path: String,
     executable: String,
     game_version: String,
     fingerprint: Option<String>,
-    expected_executable_names: Option<Vec<String>>,
-    required_relative_paths: Option<Vec<String>>,
+    _expected_executable_names: Option<Vec<String>>,
+    _required_relative_paths: Option<Vec<String>>,
 ) -> Result<GameLaunchHandle, String> {
+    let launch_identity =
+        provider::fetch_launch_identity(&api_base_url, &access_token, &launch_session_id)?;
+    if launch_identity.game_id != game_id {
+        return Err("launch game identity does not match the selected title".to_string());
+    }
+    if launch_identity.game_version.trim().trim_start_matches('v')
+        != game_version.trim().trim_start_matches('v')
+    {
+        return Err("launch game version does not match the server session".to_string());
+    }
+    let expected_executable_names = launch_identity.identity_rules.executable_names;
+    let required_relative_paths = launch_identity.identity_rules.required_files;
     let (verified_root, _) =
         canonicalize_launch_target(Path::new(&game_path), Path::new(&executable))?;
     let verification = verify_game_folder_internal(
         &verified_root,
         Some(&game_version),
         fingerprint.as_deref(),
-        expected_executable_names.as_deref().unwrap_or_default(),
-        required_relative_paths.as_deref().unwrap_or_default(),
+        &expected_executable_names,
+        &required_relative_paths,
     );
     if !verification.accepted {
         return Err(verification.reasons.join("; "));
@@ -695,8 +712,8 @@ fn launch_translated_game(
         grant.provider_session_token,
         game_version,
         fingerprint,
-        expected_executable_names.unwrap_or_default(),
-        required_relative_paths.unwrap_or_default(),
+        expected_executable_names,
+        required_relative_paths,
         api_base_url.clone(),
         access_token.clone(),
         launch_session_id.clone(),

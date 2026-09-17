@@ -81,6 +81,18 @@ describe("authenticated launch sessions", () => {
     expect(launch.json().provider_session_token).toBeUndefined();
     expect(launch.json().session.provider_session_token).toBeUndefined();
 
+    const launchIdentity = await app.inject({
+      method: "GET",
+      url: `/launch-sessions/${launch.json().session.id}/identity`,
+      headers: { authorization: `Bearer ${credentials.access_token}`, "x-lumatl-native": "1" },
+    });
+    expect(launchIdentity.statusCode).toBe(200);
+    expect(launchIdentity.json()).toMatchObject({
+      game_id: "game-aurora",
+      game_version: "3",
+      identity_rules: { executable_names: ["Aurora.exe"], required_files: ["game/identity.marker"] },
+    });
+
     const browserGrant = await app.inject({
       method: "POST",
       url: `/launch-sessions/${launch.json().session.id}/provider-grant`,

@@ -227,13 +227,14 @@ export async function postLaunchEvent(sessionId: string, stage: "provider_starte
   });
 }
 
-export async function startProvider(launchSessionId: string, gamePath: string, executable: string, gameVersion: string, fingerprint?: string, identityRules?: GameIdentityRules): Promise<{ process_id: number; bootstrap_path: string }> {
+export async function startProvider(gameId: string, launchSessionId: string, gamePath: string, executable: string, gameVersion: string, fingerprint?: string, identityRules?: GameIdentityRules): Promise<{ process_id: number; bootstrap_path: string }> {
   const accessToken = localStorage.getItem("lumatl.access_token");
   if (!accessToken) throw new Error("authentication_required");
   return invoke("launch_translated_game", {
     apiBaseUrl: apiBase,
     accessToken,
     launchSessionId,
+    gameId,
     gamePath,
     executable,
     gameVersion,
