@@ -2,7 +2,7 @@ import { DecryptCommand, EncryptCommand, KMSClient } from "@aws-sdk/client-kms";
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client, type PutObjectCommandInput } from "@aws-sdk/client-s3";
 import type { KmsKeyEnvelope, TranslationKeyEnvelope, TranslationPackageManifest } from "@lumatl/shared-types";
 import { unwrapDataKey, wrapDataKey } from "../../../tools/package-builder/src/index.js";
-import { assertCiphertextIntegrity, decodeBase64UrlStrict, type StoredTranslationArtifact, type TranslationArtifactRepository } from "./translation-artifacts.js";
+import { ArtifactAlreadyExistsError, assertCiphertextIntegrity, decodeBase64UrlStrict, type StoredTranslationArtifact, type TranslationArtifactRepository } from "./translation-artifacts.js";
 
 export type S3ArtifactClient = {
   send(command: unknown): Promise<unknown>;
@@ -124,6 +124,7 @@ export class S3ArtifactRepository implements TranslationArtifactRepository {
     const commandInput: PutObjectCommandInput = {
       Bucket: this.options.bucket,
       Key: this.objectKey(input.package_id),
+      IfNoneMatch: "*",
       Body: JSON.stringify(persisted),
       ContentType: "application/json",
       ServerSideEncryption: this.options.serverSideEncryption,
@@ -133,7 +134,16 @@ export class S3ArtifactRepository implements TranslationArtifactRepository {
         ciphertext_sha256: input.manifest.payload.ciphertext_sha256,
       },
     };
-    await this.options.client.send(new PutObjectCommand(commandInput));
+    try {
+      await this.options.client.send(new PutObjectCommand(commandInput));
+    } catch (error) {
+      const status = (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
+      const name = (error as { name?: string }).name;
+      if (status === 412 || name === "PreconditionFailed" || name === "ConditionalRequestConflict") {
+        throw new ArtifactAlreadyExistsError();
+      }
+      throw error;
+    }
   }
 
   async delete(packageId: string): Promise<void> {

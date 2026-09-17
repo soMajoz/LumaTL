@@ -76,7 +76,7 @@ import {
   updateApprovalRequest,
   updateReleaseStatus,
 } from "./db/release-repository.js";
-import { createProviderArtifact, createTranslationArtifactRepository, decodeBase64UrlStrict, seedDemoArtifacts, validateUploadedArtifact, type TranslationArtifactRepository } from "./translation-artifacts.js";
+import { ArtifactAlreadyExistsError, createProviderArtifact, createTranslationArtifactRepository, decodeBase64UrlStrict, seedDemoArtifacts, validateUploadedArtifact, type TranslationArtifactRepository } from "./translation-artifacts.js";
 import { createS3ArtifactRepositoryFromEnv } from "./s3-artifact-repository.js";
 import { validateManifest } from "@lumatl/shared-types";
 import { verifyLoaderUpdateManifest, verifyManifestSignature } from "../../../tools/package-builder/src/index.js";
@@ -1453,6 +1453,9 @@ app.post("/releases/:id/artifact", async (request, reply) => {
       await artifactRepository.put({ package_id: release.package_id, manifest, ciphertext, data_key: dataKey });
       recordJobSuccess(metrics, "artifact_storage");
     } catch (error) {
+      if (error instanceof ArtifactAlreadyExistsError) {
+        return reply.code(409).send({ error: "artifact_already_exists" });
+      }
       recordJobFailure(metrics, "artifact_storage");
       throw error;
     }

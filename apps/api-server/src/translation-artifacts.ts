@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { normalizeGameVersion, validateManifest, type EngineId, type ProviderArtifactGrant, type SubscriptionTier, type TranslationPackageManifest, type TranslationPayload } from "@lumatl/shared-types";
 import { decryptPayload, encryptPayload, unwrapDataKey, wrapDataKey } from "../../../tools/package-builder/src/index.js";
@@ -17,6 +17,15 @@ export type TranslationArtifactRepository = {
   put(input: { package_id: string; manifest: TranslationPackageManifest; ciphertext: Buffer; data_key: Buffer }): Promise<void>;
   delete(packageId: string): Promise<void>;
 };
+
+export class ArtifactAlreadyExistsError extends Error {
+  readonly code = "artifact_already_exists";
+
+  constructor() {
+    super("artifact already exists");
+    this.name = "ArtifactAlreadyExistsError";
+  }
+}
 
 export type ProviderArtifactExpectation = {
   package_id: string;
@@ -66,6 +75,7 @@ class MemoryArtifactRepository implements TranslationArtifactRepository {
   }
 
   async put(input: { package_id: string; manifest: TranslationPackageManifest; ciphertext: Buffer; data_key: Buffer }): Promise<void> {
+    if (this.records.has(input.package_id)) throw new ArtifactAlreadyExistsError();
     this.records.set(input.package_id, { ...input, ciphertext: Buffer.from(input.ciphertext), data_key: Buffer.from(input.data_key) });
   }
 
@@ -125,10 +135,21 @@ class FileArtifactRepository implements TranslationArtifactRepository {
     const temporary = `${target}.${randomBytes(12).toString("hex")}.part`;
     try {
       await writeFile(temporary, JSON.stringify(persisted), "utf8");
-      await rename(temporary, target);
+      try {
+        // A hard link creates the final name atomically and refuses to
+        // replace an existing artifact, while the temporary name keeps
+        // incomplete JSON out of the repository namespace.
+        await link(temporary, target);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+          throw new ArtifactAlreadyExistsError();
+        }
+        throw error;
+      }
     } catch (error) {
-      await unlink(temporary).catch(() => undefined);
       throw error;
+    } finally {
+      await unlink(temporary).catch(() => undefined);
     }
   }
 

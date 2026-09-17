@@ -1,16 +1,19 @@
 import { createHash, randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { wrapDataKey } from "../tools/package-builder/src/index";
+import { ArtifactAlreadyExistsError } from "../apps/api-server/src/translation-artifacts";
 import { S3ArtifactRepository, type S3ArtifactClient } from "../apps/api-server/src/s3-artifact-repository";
 
 describe("S3 artifact repository", () => {
   it("stores and loads ciphertext manifests without putting plaintext into the object", async () => {
     let storedBody = "";
+    let conditionalHeader = "";
     const client: S3ArtifactClient = {
       async send(command) {
-        const input = (command as { input: { Body?: unknown } }).input;
+        const input = (command as { input: { Body?: unknown; IfNoneMatch?: string } }).input;
         if (input.Body) {
           storedBody = String(input.Body);
+          conditionalHeader = input.IfNoneMatch ?? "";
           return {};
         }
         return { Body: { transformToString: async () => storedBody } };
@@ -49,6 +52,7 @@ describe("S3 artifact repository", () => {
       data_key: dataKey,
     });
     expect(storedBody).not.toContain("plaintext");
+    expect(conditionalHeader).toBe("*");
     const loaded = await repository.get("package-1");
     expect(loaded?.ciphertext.toString()).toBe("ciphertext");
     expect(loaded?.data_key).toEqual(dataKey);
@@ -148,5 +152,50 @@ describe("S3 artifact repository", () => {
 
     await expect(repository.get("package-1")).rejects.toThrow("artifact ciphertext size mismatch");
     expect(kmsDecryptCalled).toBe(false);
+  });
+
+  it("maps an object-store conditional create conflict to immutable artifact existence", async () => {
+    const client: S3ArtifactClient = {
+      async send(command) {
+        const input = (command as { input: { Body?: unknown; IfNoneMatch?: string } }).input;
+        if (input.Body && input.IfNoneMatch === "*") {
+          throw Object.assign(new Error("already exists"), { name: "PreconditionFailed" });
+        }
+        return {};
+      },
+    };
+    const repository = new S3ArtifactRepository({
+      client,
+      bucket: "lumatl-test",
+      prefix: "artifacts",
+      masterKey: randomBytes(32),
+    });
+    const ciphertext = Buffer.from("ciphertext");
+    const manifest = {
+      package_id: "package-immutable",
+      game_id: "game-1",
+      engine: "renpy" as const,
+      language: "ru",
+      package_version: "1.0.0",
+      required_game_version: "3",
+      tier: "vip" as const,
+      install_strategy: "renpy_memory_provider" as const,
+      files: [],
+      payload: {
+        algorithm: "aes-256-gcm" as const,
+        nonce: "n",
+        auth_tag: "a",
+        ciphertext_sha256: createHash("sha256").update(ciphertext).digest("hex"),
+        size: ciphertext.length,
+      },
+      signature: "sig",
+    };
+
+    await expect(repository.put({
+      package_id: manifest.package_id,
+      manifest,
+      ciphertext,
+      data_key: randomBytes(32),
+    })).rejects.toBeInstanceOf(ArtifactAlreadyExistsError);
   });
 });

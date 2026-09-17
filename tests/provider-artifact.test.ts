@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { decryptPayload, encryptPayload } from "../tools/package-builder/src/index";
-import { createFileTranslationArtifactRepository, createProviderArtifact, createTranslationArtifactRepository, seedDemoArtifacts } from "../apps/api-server/src/translation-artifacts";
+import { ArtifactAlreadyExistsError, createFileTranslationArtifactRepository, createProviderArtifact, createTranslationArtifactRepository, seedDemoArtifacts } from "../apps/api-server/src/translation-artifacts";
 
 describe("provider artifacts", () => {
   it("creates a fresh authenticated encryption grant for every launch", async () => {
@@ -182,6 +182,38 @@ describe("provider artifacts", () => {
       restored?.ciphertext.fill(0);
       restored?.data_key.fill(0);
       expect((await readdir(root)).filter((name) => name.endsWith(".part"))).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not overwrite an immutable file artifact on a duplicate put", async () => {
+    const root = await mkdtemp(`${tmpdir()}\\lumatl-artifact-immutable-`);
+    const masterKey = randomBytes(32);
+    const dataKey = randomBytes(32);
+    const payload = encryptPayload(Buffer.from('{"hello":"world"}', "utf8"), dataKey);
+    const manifest = {
+      package_id: "immutable-package",
+      game_id: "game-aurora",
+      engine: "renpy" as const,
+      language: "ru",
+      package_version: "1.0.0",
+      required_game_version: "3",
+      tier: "vip" as const,
+      install_strategy: "renpy_memory_provider" as const,
+      files: [],
+      payload: payload.payload,
+      signature: "signature",
+    };
+    try {
+      const repository = createFileTranslationArtifactRepository(root, masterKey);
+      await repository.put({ package_id: manifest.package_id, manifest, ciphertext: payload.ciphertext, data_key: dataKey });
+      await expect(repository.put({ package_id: manifest.package_id, manifest, ciphertext: payload.ciphertext, data_key: dataKey }))
+        .rejects.toBeInstanceOf(ArtifactAlreadyExistsError);
+      const restored = await repository.get(manifest.package_id);
+      expect(restored?.ciphertext).toEqual(payload.ciphertext);
+      restored?.ciphertext.fill(0);
+      restored?.data_key.fill(0);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
