@@ -1,5 +1,5 @@
 import type { EngineId, ReleaseApprovalRequest, TranslationRelease, TranslationReleaseArchive } from "@lumatl/shared-types";
-import { insertAuditEvent, type AuditEventInput } from "./audit-repository.js";
+import { insertAuditEvent, insertAuditEventIfAbsent, type AuditEventInput } from "./audit-repository.js";
 import { withTransaction, type TransactionClient } from "./transaction.js";
 
 export type ReleaseRepositoryClient = TransactionClient;
@@ -271,4 +271,31 @@ export async function transitionReleaseWithAudit(
     if (error instanceof ReleaseTransitionConflict) return false;
     throw error;
   }
+}
+
+export async function finalizeArtifactUpload(
+  client: ReleaseRepositoryClient,
+  input: {
+    current_release: TranslationRelease;
+    updated_release: TranslationRelease;
+    audit: AuditEventInput;
+  },
+): Promise<boolean> {
+  return withTransaction(client, async (runner) => {
+    const release = await runner.query(
+      `UPDATE translation_releases
+          SET status = $1, published_at = $2, updated_at = NOW()
+        WHERE id = $3 AND status IN ($4, $1)
+        RETURNING id`,
+      [
+        input.updated_release.status,
+        input.updated_release.published_at,
+        input.updated_release.id,
+        input.current_release.status,
+      ],
+    );
+    if (release.rows.length === 0) return false;
+    await insertAuditEventIfAbsent(runner, input.audit);
+    return true;
+  });
 }

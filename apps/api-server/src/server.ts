@@ -1,6 +1,7 @@
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { demoTranslationReleases, resolveGameRelease, resolveGameReleaseFromReleases } from "./domain.js";
 import {
   authenticateAccessToken,
@@ -71,6 +72,7 @@ import {
   loadReleaseArchives,
   loadPublishedReleases,
   decideApprovalWithTransition,
+  finalizeArtifactUpload,
   purgeReleaseArchive,
   purgeReleaseArchiveWithAudit,
   transitionReleaseWithAudit,
@@ -1440,7 +1442,6 @@ app.post("/releases/:id/artifact", async (request, reply) => {
   const isAdmin = auth.user.roles.includes("admin") || auth.user.roles.includes("super_admin");
   const isPublisher = auth.user.roles.includes("publisher");
   if (!isAdmin && (!isPublisher || !hasActiveTitleScope(auth.user, release.game_id, "publisher"))) return reply.code(403).send({ error: "title_scope_denied" });
-  if (await artifactExists(release.package_id)) return reply.code(409).send({ error: "artifact_already_exists" });
   const body = bodyObject(request.body);
   const manifest = body?.manifest;
   const ciphertextBase64 = body?.ciphertext_base64;
@@ -1474,27 +1475,87 @@ app.post("/releases/:id/artifact", async (request, reply) => {
     dataKey?.fill(0);
     return reply.code(400).send({ error: "artifact_encoding_invalid" });
   }
+  let replayedArtifact = false;
   try {
     const artifactErrors = validateUploadedArtifact({ release, manifest, ciphertext, dataKey });
     if (artifactErrors.length) return reply.code(400).send({ error: "invalid_artifact", details: artifactErrors });
+    let existing: Awaited<ReturnType<TranslationArtifactRepository["get"]>>;
     try {
-      await artifactRepository.put({ package_id: release.package_id, manifest, ciphertext, data_key: dataKey });
+      existing = await artifactRepository.get(release.package_id);
       recordJobSuccess(metrics, "artifact_storage");
     } catch (error) {
-      if (error instanceof ArtifactAlreadyExistsError) {
-        return reply.code(409).send({ error: "artifact_already_exists" });
-      }
       recordJobFailure(metrics, "artifact_storage");
       throw error;
     }
-    recordEvent(metrics, "artifact_uploaded");
+    if (existing) {
+      try {
+        replayedArtifact = isDeepStrictEqual(existing.manifest, manifest)
+          && existing.ciphertext.equals(ciphertext);
+      } finally {
+        existing.ciphertext.fill(0);
+        existing.data_key.fill(0);
+      }
+      if (!replayedArtifact) return reply.code(409).send({ error: "artifact_already_exists" });
+    } else {
+      try {
+        await artifactRepository.put({ package_id: release.package_id, manifest, ciphertext, data_key: dataKey });
+        recordJobSuccess(metrics, "artifact_storage");
+      } catch (error) {
+        if (error instanceof ArtifactAlreadyExistsError) {
+          // A concurrent writer won the immutable create. The retry path
+          // below reloads and verifies the exact persisted artifact.
+          let winner: Awaited<ReturnType<TranslationArtifactRepository["get"]>>;
+          try {
+            winner = await artifactRepository.get(release.package_id);
+            recordJobSuccess(metrics, "artifact_storage");
+          } catch (lookupError) {
+            recordJobFailure(metrics, "artifact_storage");
+            throw lookupError;
+          }
+          if (!winner) return reply.code(409).send({ error: "artifact_already_exists" });
+          try {
+            replayedArtifact = isDeepStrictEqual(winner.manifest, manifest)
+              && winner.ciphertext.equals(ciphertext);
+          } finally {
+            winner.ciphertext.fill(0);
+            winner.data_key.fill(0);
+          }
+          if (!replayedArtifact) return reply.code(409).send({ error: "artifact_already_exists" });
+        } else {
+          recordJobFailure(metrics, "artifact_storage");
+          throw error;
+        }
+      }
+    }
+    recordEvent(metrics, replayedArtifact ? "artifact_upload_replayed" : "artifact_uploaded");
   } finally {
     dataKey.fill(0);
     ciphertext.fill(0);
   }
-  const updatedRelease = release.status === "uploaded" ? await setReleaseStatus(release, "validating") : release;
-  await recordAudit(auth.user.id, "artifact_uploaded", "translation_release", release.id, { package_id: release.package_id });
-  return reply.code(201).send({ release: updatedRelease });
+  const updatedRelease: TranslationRelease = release.status === "uploaded"
+    ? { ...release, status: "validating" }
+    : release;
+  const audit = {
+    id: `audit-artifact-upload-${release.id}`,
+    actor_id: auth.user.id,
+    event_type: "artifact_uploaded",
+    target_type: "translation_release",
+    target_id: release.id,
+    details: { package_id: release.package_id },
+  };
+  if (persistencePool) {
+    const finalized = await finalizeArtifactUpload(persistencePool, {
+      current_release: release,
+      updated_release: updatedRelease,
+      audit,
+    });
+    if (!finalized) return reply.code(409).send({ error: "release_state_changed" });
+  } else {
+    if (release.status === "uploaded") await setReleaseStatus(release, "validating");
+    await recordAudit(auth.user.id, audit.event_type, audit.target_type, audit.target_id, audit.details);
+  }
+  releaseStore.set(updatedRelease.id, updatedRelease);
+  return reply.code(replayedArtifact ? 200 : 201).send({ release: updatedRelease });
 });
 app.post("/releases/:id/actions", async (request, reply) => {
   const auth = authenticatedRequest(request);

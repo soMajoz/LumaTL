@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decideApprovalWithTransition, insertApprovalRequest, insertRelease, loadAllReleases, loadApprovalRequests, loadPublishedReleases, loadReleaseArchives, transitionReleaseWithAudit, updateApprovalRequest, updateReleaseStatus, type ReleaseRepositoryClient } from "../apps/api-server/src/db/release-repository";
+import { decideApprovalWithTransition, finalizeArtifactUpload, insertApprovalRequest, insertRelease, loadAllReleases, loadApprovalRequests, loadPublishedReleases, loadReleaseArchives, transitionReleaseWithAudit, updateApprovalRequest, updateReleaseStatus, type ReleaseRepositoryClient } from "../apps/api-server/src/db/release-repository";
 
 describe("release repository", () => {
   it("maps normalized release compatibility rows to shared immutable contracts", async () => {
@@ -323,5 +323,46 @@ describe("release repository", () => {
     expect(queries).toContain("ROLLBACK");
     expect(queries).not.toContain("COMMIT");
     expect(queries.some((query) => query.includes("INSERT INTO audit_events"))).toBe(false);
+  });
+
+  it("finalizes an already-written artifact idempotently when the release is already validating", async () => {
+    const queries: string[] = [];
+    const client: ReleaseRepositoryClient = {
+      async query(text) {
+        queries.push(text);
+        if (text.includes("UPDATE translation_releases")) return { rows: [{ id: "release-upload" }] };
+        return { rows: [] };
+      },
+    };
+    const release = {
+      id: "release-upload",
+      game_id: "game-aurora",
+      engine: "renpy" as const,
+      compatibility: { kind: "exact" as const, game_version: "3" },
+      translation_version: "3.0.0",
+      package_id: "package-upload",
+      tier: "vip" as const,
+      status: "validating" as const,
+      published_at: null,
+      release_sequence: 11,
+      created_by: "publisher-1",
+    };
+
+    await expect(finalizeArtifactUpload(client, {
+      current_release: { ...release, status: "validating" },
+      updated_release: release,
+      audit: {
+        id: "audit-artifact-upload-release-upload",
+        actor_id: "publisher-1",
+        event_type: "artifact_uploaded",
+        target_type: "translation_release",
+        target_id: release.id,
+        details: { package_id: release.package_id },
+      },
+    })).resolves.toBe(true);
+
+    expect(queries.some((query) => query.includes("status IN ($4, $1)"))).toBe(true);
+    expect(queries.some((query) => query.includes("ON CONFLICT (id) DO NOTHING"))).toBe(true);
+    expect(queries.at(-1)).toBe("COMMIT");
   });
 });

@@ -63,6 +63,35 @@ describe("release workflow API", () => {
     expect(uploadedArtifact.statusCode).toBe(201);
     expect(uploadedArtifact.json().release.status).toBe("validating");
 
+    const replayedArtifact = await app.inject({
+      method: "POST",
+      url: `/releases/${releaseId}/artifact`,
+      headers: { authorization: `Bearer ${publisher.access_token}` },
+      payload: {
+        manifest,
+        ciphertext_base64: encrypted.ciphertext.toString("base64url"),
+        data_key_base64: dataKey.toString("base64url"),
+      },
+    });
+    expect(replayedArtifact.statusCode).toBe(200);
+    expect(replayedArtifact.json().release.status).toBe("validating");
+
+    const differentKey = randomBytes(32);
+    const differentEncrypted = encryptPayload(Buffer.from(JSON.stringify({ "Missing line": "Другой вариант" }), "utf8"), differentKey);
+    const differentManifest = { ...manifest, payload: differentEncrypted.payload };
+    const conflictingArtifact = await app.inject({
+      method: "POST",
+      url: `/releases/${releaseId}/artifact`,
+      headers: { authorization: `Bearer ${publisher.access_token}` },
+      payload: {
+        manifest: differentManifest,
+        ciphertext_base64: differentEncrypted.ciphertext.toString("base64url"),
+        data_key_base64: differentKey.toString("base64url"),
+      },
+    });
+    expect(conflictingArtifact.statusCode).toBe(409);
+    expect(conflictingArtifact.json().error).toBe("artifact_already_exists");
+
     const submitted = await app.inject({
       method: "POST",
       url: `/releases/${releaseId}/actions`,
