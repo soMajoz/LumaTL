@@ -1,6 +1,4 @@
 use serde::{Deserialize, Serialize};
-#[cfg(windows)]
-use std::io::Write;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -40,18 +38,15 @@ impl ProviderHandle {
         self.stop_signal.store(true, Ordering::Release);
         #[cfg(windows)]
         {
-            // Connect once to wake a blocking ConnectNamedPipe/read call. An
-            // intentionally unauthenticated frame makes the provider leave
-            // the client loop immediately; the thread then zeroizes secrets.
-            if let Ok(mut pipe) = std::fs::OpenOptions::new()
+            // Connect once to wake a blocking ConnectNamedPipe call. Once
+            // connected, the client loop observes stop_signal while polling
+            // for input and then zeroizes secrets.
+            if let Ok(pipe) = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
                 .open(&self.pipe_name)
             {
-                let _ = pipe.write_all(
-                    br#"{"protocol":1,"type":"shutdown","session_token":""}
-"#,
-                );
+                drop(pipe);
             }
         }
     }
@@ -420,6 +415,83 @@ mod tests {
         assert!(line.contains(r#""type":"shutdown_ack""#));
         provider.stop();
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn stop_wakes_a_connected_idle_client() {
+        use aes_gcm::aead::{Aead, KeyInit};
+        use aes_gcm::{Aes256Gcm, Nonce};
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine;
+        use sha2::{Digest, Sha256};
+        use std::fs::OpenOptions;
+        use std::io::{BufRead, BufReader, Write};
+        use std::sync::mpsc::channel;
+        use std::thread::sleep;
+        use std::time::Duration;
+
+        let key = [11u8; 32];
+        let nonce = [12u8; 12];
+        let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
+        let encrypted = cipher
+            .encrypt(Nonce::from_slice(&nonce), br#"{"hello":"world"}"#.as_ref())
+            .unwrap();
+        let ciphertext_len = encrypted.len() - 16;
+        let ciphertext = &encrypted[..ciphertext_len];
+        let artifact = super::ProviderArtifact {
+            ciphertext_base64: URL_SAFE_NO_PAD.encode(ciphertext),
+            key_base64: URL_SAFE_NO_PAD.encode(key),
+            payload: super::ProviderPayload {
+                algorithm: "aes-256-gcm".to_string(),
+                nonce: URL_SAFE_NO_PAD.encode(nonce),
+                auth_tag: URL_SAFE_NO_PAD.encode(&encrypted[ciphertext_len..]),
+                ciphertext_sha256: format!("{:x}", Sha256::digest(ciphertext)),
+                size: ciphertext.len(),
+            },
+        };
+        let provider = super::start(
+            Zeroizing::new("provider-idle-stop-test".to_string()),
+            artifact,
+        )
+        .unwrap();
+
+        let mut pipe = None;
+        for _ in 0..50 {
+            if let Ok(candidate) = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&provider.pipe_name)
+            {
+                pipe = Some(candidate);
+                break;
+            }
+            sleep(Duration::from_millis(20));
+        }
+        let pipe = pipe.expect("provider named pipe did not become available");
+        let mut pipe = BufReader::new(pipe);
+        pipe.get_mut()
+            .write_all(
+                br#"{"protocol":1,"type":"hello","session_token":"provider-idle-stop-test"}
+"#,
+            )
+            .unwrap();
+        let mut line = String::new();
+        pipe.read_line(&mut line).unwrap();
+        line.clear();
+        pipe.read_line(&mut line).unwrap();
+
+        let (sender, receiver) = channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            sender.send(pipe.read_line(&mut line)).unwrap();
+        });
+
+        provider.stop();
+        assert!(
+            receiver.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "provider stop did not wake the idle client"
+        );
+    }
 }
 
 #[cfg(windows)]
@@ -441,26 +513,66 @@ mod windows_provider {
         Arc,
     };
     use std::thread;
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{
         CloseHandle, GetLastError, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
     };
     use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, PIPE_ACCESS_DUPLEX};
     use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PeekNamedPipe, PIPE_READMODE_BYTE,
         PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
     use zeroize::{Zeroize, Zeroizing};
 
     const MAX_TEXT_BYTES: usize = 64 * 1024;
     const MAX_REQUEST_ID_BYTES: usize = 256;
+    const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+    const PARTIAL_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+    const PIPE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
     fn wide(value: &str) -> Vec<u16> {
         OsStr::new(value).encode_wide().chain(once(0)).collect()
     }
 
-    fn read_frame(handle: HANDLE) -> Option<Zeroizing<String>> {
+    fn read_frame(
+        handle: HANDLE,
+        stop_signal: &AtomicBool,
+        handshake_deadline: Option<Instant>,
+    ) -> Option<Zeroizing<String>> {
         let mut frame = Zeroizing::new(Vec::new());
+        let mut partial_frame_deadline = None;
         loop {
+            if stop_signal.load(Ordering::Acquire) {
+                return None;
+            }
+            if frame.is_empty() {
+                if handshake_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    return None;
+                }
+            } else if partial_frame_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return None;
+            }
+
+            let mut available = 0u32;
+            let peek_ok = unsafe {
+                PeekNamedPipe(
+                    handle,
+                    null_mut(),
+                    0,
+                    null_mut(),
+                    &mut available,
+                    null_mut(),
+                )
+            };
+            if peek_ok == 0 {
+                return None;
+            }
+            if available == 0 {
+                thread::sleep(PIPE_POLL_INTERVAL);
+                continue;
+            }
+            partial_frame_deadline.get_or_insert_with(|| Instant::now() + PARTIAL_FRAME_TIMEOUT);
+
             let mut byte = [0u8; 1];
             let mut read = 0u32;
             let ok = unsafe { ReadFile(handle, byte.as_mut_ptr(), 1, &mut read, null_mut()) };
@@ -645,9 +757,15 @@ mod windows_provider {
         handle: HANDLE,
         expected_token: &str,
         translations: &HashMap<String, String>,
+        stop_signal: &AtomicBool,
     ) -> bool {
         let mut handshaken = false;
-        while let Some(frame) = read_frame(handle) {
+        let handshake_deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+        loop {
+            let deadline = (!handshaken).then_some(handshake_deadline);
+            let Some(frame) = read_frame(handle, stop_signal, deadline) else {
+                return stop_signal.load(Ordering::Acquire);
+            };
             let Ok(mut value) = serde_json::from_str::<Value>(&frame) else {
                 let _ = write_frame(
                     handle,
@@ -667,9 +785,6 @@ mod windows_provider {
                 return should_stop;
             }
         }
-        // A client disconnect is normal. Keep the provider alive so a
-        // subsequent Ren'Py request can establish a fresh pipe instance.
-        false
     }
 
     fn zeroize_translations(translations: &mut HashMap<String, String>) {
@@ -779,7 +894,8 @@ mod windows_provider {
                         || GetLastError() == ERROR_PIPE_CONNECTED
                 };
                 if connected {
-                    let should_stop = handle_client(handle, &session_token, &translations);
+                    let should_stop =
+                        handle_client(handle, &session_token, &translations, &thread_stop_signal);
                     unsafe {
                         DisconnectNamedPipe(handle);
                         CloseHandle(handle);
