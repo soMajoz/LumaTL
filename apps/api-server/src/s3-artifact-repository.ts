@@ -220,17 +220,23 @@ export function createS3ArtifactRepositoryFromEnv(): S3ArtifactRepository | null
     endpoint: process.env.LUMATL_S3_ENDPOINT,
     forcePathStyle: process.env.LUMATL_S3_FORCE_PATH_STYLE === "true",
   });
-  const serverSideEncryption = process.env.LUMATL_S3_SSE === "aws:kms" ? "aws:kms" : "AES256";
-  const kmsClient = process.env.LUMATL_S3_KMS_KEY_ID
+  const kmsKeyId = process.env.LUMATL_S3_KMS_KEY_ID?.trim() || undefined;
+  const configuredSse = process.env.LUMATL_S3_SSE?.trim().toLowerCase();
+  const serverSideEncryption = kmsKeyId
+    ? "aws:kms"
+    : configuredSse === "aes256"
+      ? "AES256"
+      : undefined;
+  const kmsClient = kmsKeyId
     ? new KMSClient({ region: process.env.LUMATL_S3_REGION ?? "us-east-1" })
     : undefined;
   return new S3ArtifactRepository({
     client,
     bucket,
     prefix: process.env.LUMATL_S3_PREFIX ?? "lumatl-artifacts",
-    masterKey: process.env.LUMATL_S3_KMS_KEY_ID ? undefined : decodeMasterKey(process.env.LUMATL_ARTIFACT_MASTER_KEY),
+    masterKey: kmsKeyId ? undefined : decodeMasterKey(process.env.LUMATL_ARTIFACT_MASTER_KEY),
     serverSideEncryption,
-    kmsKeyId: process.env.LUMATL_S3_KMS_KEY_ID,
+    kmsKeyId,
     kmsClient,
   });
 }

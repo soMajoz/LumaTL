@@ -299,13 +299,13 @@ export async function loadAccessSessionState(
                  ) scope),
               '[]'::jsonb
             ) AS title_scopes
-       FROM users u
-       JOIN devices d ON d.user_id = u.id
-       JOIN LATERAL (
-         SELECT status, ends_at
-           FROM subscriptions
-          WHERE user_id = u.id
-          ORDER BY updated_at DESC
+        FROM users u
+        JOIN devices d ON d.user_id = u.id
+        JOIN LATERAL (
+          SELECT tier, status, ends_at
+            FROM subscriptions
+           WHERE user_id = u.id
+           ORDER BY updated_at DESC
           LIMIT 1
        ) subscription ON TRUE
       WHERE u.id = $1

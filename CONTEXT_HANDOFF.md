@@ -245,6 +245,9 @@ Latest local verification:
 - On September 17, 2026, the Tauri release packaging pipeline also produced Windows `.exe`, MSI, and NSIS bundles with a test-only environment value; production release builds still require the real public key, Authenticode signing, and clean-VM verification.
 - Launch-session close is now device-bound; cross-device close regression coverage passes alongside provider-token revocation coverage.
 - Launch-session provider grants do not persist an unissued token, recover only stale claims with no provider token, and roll back token/claim state atomically on a failed finalization.
+- On September 17, 2026, local Docker Desktop staging was brought up after enabling WSL 2 and Virtual Machine Platform. PostgreSQL 16, MinIO, and the production API container reached healthy/readiness state.
+- The local staging smoke caught and fixed two persistent-environment defects: the authoritative subscription query now selects `tier`, and local MinIO no longer receives an incompatible server-side SSE header when application-level AES-GCM key wrapping is configured.
+- Local staging catalog/release data was exercised end-to-end: a publisher created and uploaded an encrypted exact-version release, submitted it for review, and a separate super-admin approved and published it. The staging smoke then passed health/readiness, login/refresh, exact-version selection, installation registration, one-time provider grant, replay rejection, terminal provider-token revocation, protected metrics, and request correlation.
 - Latest full workspace verification completed on September 17, 2026: 34 Vitest files/176 tests, typecheck, all workspace builds, `git diff --check`, Rust fmt/check, and 15 native Rust tests passed. Subsequent targeted artifact/auth/provider checks and the 15-test native Named Pipe suite also pass.
 - Tauri release packaging was rerun after the latest native changes and again produced the Windows executable, MSI, and NSIS bundles using only a test-only public-key environment value.
 
@@ -252,7 +255,7 @@ The repository has a Windows CI workflow at `.github/workflows/quality.yml`.
 
 The staging smoke runner compiles as part of the workspace build and intentionally refuses to run without explicit `LUMATL_STAGING_*` variables.
 
-The staging Compose stack is an infrastructure artifact only; it has not been executed in this environment because Docker and live database tools are unavailable.
+The staging Compose stack is now executable locally with Docker Desktop, PostgreSQL 16, and MinIO. External PostgreSQL/S3/KMS staging is still required for production sign-off.
 
 Compiled API process smoke was executed locally after the runtime package and migration-path fixes: `node apps/api-server/dist/apps/api-server/src/server.js` answered `/health` and `/ready` on a development port. This is not production PostgreSQL readiness evidence.
 
@@ -260,8 +263,8 @@ Compiled API process smoke was executed locally after the runtime package and mi
 
 These are not proven by local mock/in-memory tests:
 
-1. Real PostgreSQL migration/bootstrap/readiness smoke test.
-2. Real S3/R2/MinIO artifact upload, restart, KMS decrypt, rewrap, and restore test.
+1. External staging PostgreSQL migration/bootstrap/readiness smoke test.
+2. External S3/R2/MinIO artifact upload, restart, KMS decrypt, rewrap, and restore test. Local Docker PostgreSQL/MinIO upload and restart smoke is now covered; local staging uses application-level AES-GCM envelope protection because no external KMS is configured.
 3. Backup/restore drill using PostgreSQL and object-versioned artifact storage.
 4. Authenticode signing and clean-Windows-VM install/update test.
 5. Real Windows Ren'Py process test with a representative packaged game.

@@ -58,6 +58,51 @@ describe("S3 artifact repository", () => {
     expect(loaded?.data_key).toEqual(dataKey);
   });
 
+  it("omits server-side encryption when local object storage has no SSE configured", async () => {
+    let commandInput: Record<string, unknown> | undefined;
+    const client: S3ArtifactClient = {
+      async send(command) {
+        commandInput = (command as { input: Record<string, unknown> }).input;
+        return {};
+      },
+    };
+    const repository = new S3ArtifactRepository({
+      client,
+      bucket: "lumatl-test",
+      prefix: "artifacts",
+      masterKey: randomBytes(32),
+    });
+
+    const ciphertext = Buffer.from("ciphertext");
+    await repository.put({
+      package_id: "package-local-sse",
+      manifest: {
+        package_id: "package-local-sse",
+        game_id: "game-1",
+        engine: "renpy",
+        language: "ru",
+        package_version: "1.0.0",
+        required_game_version: "3",
+        tier: "free",
+        install_strategy: "renpy_memory_provider",
+        files: [],
+        payload: {
+          algorithm: "aes-256-gcm",
+          nonce: "n",
+          auth_tag: "a",
+          ciphertext_sha256: createHash("sha256").update(ciphertext).digest("hex"),
+          size: ciphertext.length,
+        },
+        signature: "sig",
+      },
+      ciphertext,
+      data_key: randomBytes(32),
+    });
+
+    expect(commandInput?.ServerSideEncryption).toBeUndefined();
+    expect(commandInput?.SSEKMSKeyId).toBeUndefined();
+  });
+
   it("deletes an artifact object by its validated package key", async () => {
     let deletedKey = "";
     const client: S3ArtifactClient = {

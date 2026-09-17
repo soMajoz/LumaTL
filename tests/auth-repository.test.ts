@@ -344,7 +344,8 @@ describe("persistent auth and audit repositories", () => {
 
   it("returns the current subscription tier for launch authorization", async () => {
     const client: AuthRepositoryClient = {
-      async query() {
+      async query(text) {
+        expect(text).toContain("SELECT tier, status, ends_at");
         return { rows: [{ tier: "premium", status: "active", ends_at: "2026-12-01T00:00:00.000Z" }] };
       },
     };
