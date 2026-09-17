@@ -105,6 +105,7 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 - File/S3 artifact repositories now verify canonical ciphertext encoding, manifest size, and ciphertext SHA-256 before unwrapping any persisted data key; corrupt S3 objects are rejected before KMS decrypt.
 - Artifact publishing is immutable under concurrent uploads: file storage uses atomic no-clobber creation, S3 uses conditional `If-None-Match: *`, and duplicate conflicts return a stable `artifact_already_exists` response without being counted as storage failures.
 - Persistent release, approval, archive, and provider-grant routes refresh their request-scoped state from PostgreSQL before authorization or state transitions, preventing stale multi-instance release decisions.
+- Persistent approval decisions update the pending request, release status, optional archive snapshot, and audit event in one transaction with conditional status checks; concurrent decisions roll back and return a stable conflict.
 
 ## Implemented desktop/runtime
 
@@ -226,7 +227,7 @@ POST /chat/threads/:id/messages
 
 Latest local verification:
 
-- `pnpm test`: 34 test files, 171 tests passed.
+- `pnpm test`: 34 test files, 173 tests passed.
 - Current post-checkpoint target includes strict API/shared input validation, exact-installation launch enforcement, translator source proposals, multi-category catalog hydration, explicit launcher candidate confirmation, provider URL/path hardening, and staging smoke installation registration.
 - `pnpm typecheck`: passed.
 - `pnpm build`: API, admin panel, website, desktop, package-builder, and Ren'Py inspector passed.
@@ -242,7 +243,7 @@ Latest local verification:
 - On September 17, 2026, the Tauri release packaging pipeline also produced Windows `.exe`, MSI, and NSIS bundles with a test-only environment value; production release builds still require the real public key, Authenticode signing, and clean-VM verification.
 - Launch-session close is now device-bound; cross-device close regression coverage passes alongside provider-token revocation coverage.
 - Launch-session provider grants do not persist an unissued token, recover only stale claims with no provider token, and roll back token/claim state atomically on a failed finalization.
-- Latest full workspace verification completed on September 17, 2026: 34 Vitest files/171 tests, typecheck, all workspace builds, `git diff --check`, Rust fmt/check, and 15 native Rust tests passed. Subsequent targeted artifact/auth/provider checks and the 15-test native Named Pipe suite also pass.
+- Latest full workspace verification completed on September 17, 2026: 34 Vitest files/173 tests, typecheck, all workspace builds, `git diff --check`, Rust fmt/check, and 15 native Rust tests passed. Subsequent targeted artifact/auth/provider checks and the 15-test native Named Pipe suite also pass.
 - Tauri release packaging was rerun after the latest native changes and again produced the Windows executable, MSI, and NSIS bundles using only a test-only public-key environment value.
 
 The repository has a Windows CI workflow at `.github/workflows/quality.yml`.

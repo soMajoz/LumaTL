@@ -71,9 +71,9 @@ import {
   loadReleaseArchives,
   loadPublishedReleases,
   insertReleaseArchive,
+  decideApprovalWithTransition,
   purgeReleaseArchive,
   purgeReleaseArchiveWithAudit,
-  updateApprovalRequest,
   updateReleaseStatus,
 } from "./db/release-repository.js";
 import { ArtifactAlreadyExistsError, createProviderArtifact, createTranslationArtifactRepository, decodeBase64UrlStrict, seedDemoArtifacts, validateUploadedArtifact, type TranslationArtifactRepository } from "./translation-artifacts.js";
@@ -1594,30 +1594,64 @@ app.post("/approval-requests/:id/decide", async (request, reply) => {
   if (!release) return reply.code(404).send({ error: "release_not_found" });
   if (decision === "reject") {
     const updatedRequest = { ...approvalRequest, status: "rejected" as const, decided_by: actor.user_id, decision_reason: optionalText(body.reason, inputLimits.reason), decided_at: new Date().toISOString() };
-    if (persistencePool) await updateApprovalRequest(persistencePool, updatedRequest);
+    const audit = {
+      id: `audit-${randomUUID()}`,
+      actor_id: actor.user_id,
+      event_type: "approval_rejected",
+      target_type: "approval_request",
+      target_id: updatedRequest.id,
+      details: { release_id: release.id, reason: updatedRequest.decision_reason ?? null },
+    };
+    if (persistencePool) {
+      const applied = await decideApprovalWithTransition(persistencePool, { updated_request: updatedRequest, audit });
+      if (!applied) return reply.code(409).send({ error: "approval_state_changed" });
+    }
     approvalStore.set(updatedRequest.id, updatedRequest);
-    await recordAudit(actor.user_id, "approval_rejected", "approval_request", updatedRequest.id, { release_id: release.id, reason: updatedRequest.decision_reason ?? null });
+    if (!persistencePool) await recordAudit(actor.user_id, audit.event_type, audit.target_type, audit.target_id, audit.details);
     return { approval_request: updatedRequest, release };
   }
   const transition = authorizeReleaseAction({ action: approvalRequest.kind, release, actor });
   if (!transition.ok || "requires_approval" in transition) return reply.code(409).send({ error: transition.ok ? "invalid_state_transition" : transition.code });
   const updatedRequest = { ...approvalRequest, status: "approved" as const, decided_by: actor.user_id, decision_reason: optionalText(body.reason, inputLimits.reason), decided_at: new Date().toISOString() };
-  if (persistencePool) await updateApprovalRequest(persistencePool, updatedRequest);
-  approvalStore.set(updatedRequest.id, updatedRequest);
-  if (transition.next_status === "archived" && ![...archiveStore.values()].some((archive) => archive.release_id === release.id)) {
-    const archive: TranslationReleaseArchive = {
+  const updatedRelease = {
+    ...release,
+    status: transition.next_status,
+    ...(transition.next_status === "published" && !release.published_at
+      ? { published_at: new Date().toISOString() }
+      : {}),
+  };
+  const archive = transition.next_status === "archived" && ![...archiveStore.values()].some((candidate) => candidate.release_id === release.id)
+    ? {
       id: `archive-${randomUUID()}`,
       release_id: release.id,
       snapshot: { ...release },
       archived_by: actor.user_id,
       reason: updatedRequest.decision_reason,
       archived_at: new Date().toISOString(),
-    };
-    if (persistencePool) await insertReleaseArchive(persistencePool, archive);
-    archiveStore.set(archive.id, archive);
+    }
+    : undefined;
+  const audit = {
+    id: `audit-${randomUUID()}`,
+    actor_id: actor.user_id,
+    event_type: "approval_approved",
+    target_type: "approval_request",
+    target_id: updatedRequest.id,
+    details: { release_id: release.id, status: updatedRelease.status },
+  };
+  if (persistencePool) {
+    const applied = await decideApprovalWithTransition(persistencePool, {
+      updated_request: updatedRequest,
+      current_release: release,
+      updated_release: updatedRelease,
+      archive,
+      audit,
+    });
+    if (!applied) return reply.code(409).send({ error: "approval_state_changed" });
   }
-  const updatedRelease = await setReleaseStatus(release, transition.next_status);
-  await recordAudit(actor.user_id, "approval_approved", "approval_request", updatedRequest.id, { release_id: release.id, status: updatedRelease.status });
+  approvalStore.set(updatedRequest.id, updatedRequest);
+  if (archive) archiveStore.set(archive.id, archive);
+  releaseStore.set(updatedRelease.id, updatedRelease);
+  if (!persistencePool) await recordAudit(actor.user_id, audit.event_type, audit.target_type, audit.target_id, audit.details);
   return { approval_request: updatedRequest, release: updatedRelease };
 });
 app.get("/games/:id/sources", async (request, reply) => {

@@ -164,3 +164,74 @@ export async function updateApprovalRequest(client: ReleaseRepositoryClient, req
     [request.status, request.decided_by ?? null, request.decision_reason ?? null, request.decided_at ?? null, request.id],
   );
 }
+
+class ApprovalTransitionConflict extends Error {}
+
+export async function decideApprovalWithTransition(
+  client: ReleaseRepositoryClient,
+  input: {
+    updated_request: ReleaseApprovalRequest;
+    current_release?: TranslationRelease;
+    updated_release?: TranslationRelease;
+    archive?: TranslationReleaseArchive;
+    audit: AuditEventInput;
+  },
+): Promise<boolean> {
+  try {
+    return await withTransaction(client, async (runner) => {
+      const approval = await runner.query(
+        `UPDATE approval_requests
+            SET status = $1, decided_by = $2, decision_reason = $3, decided_at = $4
+          WHERE id = $5 AND status = 'pending'
+          RETURNING id`,
+        [
+          input.updated_request.status,
+          input.updated_request.decided_by ?? null,
+          input.updated_request.decision_reason ?? null,
+          input.updated_request.decided_at ?? null,
+          input.updated_request.id,
+        ],
+      );
+      if (approval.rows.length === 0) return false;
+
+      if (input.current_release && input.updated_release) {
+        const release = await runner.query(
+          `UPDATE translation_releases
+              SET status = $1, published_at = $2, updated_at = NOW()
+            WHERE id = $3 AND status = $4
+            RETURNING id`,
+          [
+            input.updated_release.status,
+            input.updated_release.published_at,
+            input.updated_release.id,
+            input.current_release.status,
+          ],
+        );
+        if (release.rows.length === 0) throw new ApprovalTransitionConflict();
+      }
+
+      if (input.archive) {
+        await runner.query(
+          `INSERT INTO translation_release_archive
+            (id, release_id, snapshot, archived_by, reason, archived_at)
+           VALUES ($1, $2, $3::jsonb, $4, $5, $6)
+           ON CONFLICT (release_id) WHERE purged_at IS NULL DO NOTHING`,
+          [
+            input.archive.id,
+            input.archive.release_id,
+            JSON.stringify(input.archive.snapshot),
+            input.archive.archived_by,
+            input.archive.reason ?? null,
+            input.archive.archived_at,
+          ],
+        );
+      }
+
+      await insertAuditEvent(runner, input.audit);
+      return true;
+    });
+  } catch (error) {
+    if (error instanceof ApprovalTransitionConflict) return false;
+    throw error;
+  }
+}
