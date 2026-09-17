@@ -125,6 +125,7 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 - Provider protocol contract enforces 1 MiB frames, 64 KiB text/session fields, and 256-byte request ids across shared and native implementations.
 - Named Pipe reads poll for available bytes, enforce bounded handshake/partial-frame waits, and observe provider stop while a Ren'Py client is connected but idle.
 - Native lifecycle watcher fails closed when process wait errors, kills the child, and records a failed launch instead of a false clean exit.
+- Native lifecycle watcher polls process exit independently from the 30-second heartbeat interval, so bootstrap/provider cleanup is not delayed after a game exits.
 - Native Windows lifecycle coverage launches a verified local fixture process, verifies the temporary bootstrap, and confirms bootstrap/provider cleanup after process exit.
 - Provider stop signal wakes blocked pipe lifecycle and zeroizes translation map, keys, plaintext buffers, and session token.
 - Native launch watcher also stores its provider token in a zeroizing buffer through the heartbeat/event lifecycle.
@@ -230,16 +231,16 @@ Latest local verification:
 - `cargo fmt --manifest-path apps/desktop-loader/src-tauri/Cargo.toml -- --check`: passed.
 - `cargo test --manifest-path apps/desktop-loader/src-tauri/Cargo.toml`: passed.
 - `cargo check --manifest-path apps/desktop-loader/src-tauri/Cargo.toml`: passed.
-- Native launcher tests: 14 passed, including verified Windows process launch/cleanup, regular-file identity markers, Named Pipe handshake/reconnect, idle-client shutdown, recursive protocol-frame zeroization, known-installation and Steam-root discovery plus provider URL/path validation.
+- Native launcher tests: 15 passed, including verified Windows process launch/cleanup, delayed process-exit detection, regular-file identity markers, Named Pipe handshake/reconnect, idle-client shutdown, recursive protocol-frame zeroization, known-installation and Steam-root discovery plus provider URL/path validation.
 - `git diff --check`: passed at the last clean checkpoint.
-- Current uncommitted hardening also passes `git diff --check`, desktop Vite build, staging-smoke TypeScript build, TypeScript typecheck, Rust formatting, and 14 native Rust tests.
+- Current uncommitted hardening also passes `git diff --check`, desktop Vite build, staging-smoke TypeScript build, TypeScript typecheck, Rust formatting, and 15 native Rust tests.
 - The staging-smoke harness was exercised against a compiled local API on September 17, 2026: health/readiness, login/refresh, exact-version selection, installation registration, one-time provider grant, replay rejection, terminal provider-token revocation, protected metrics, and request correlation all passed.
 - Added a manual Windows GitHub Actions staging-smoke workflow and an API `/ready` Compose healthcheck; these are executable deployment plumbing, not live staging evidence.
 - Staging smoke now forwards the authoritative adapter release digest required by production launch negotiation.
 - On September 17, 2026, the Tauri release packaging pipeline also produced Windows `.exe`, MSI, and NSIS bundles with a test-only environment value; production release builds still require the real public key, Authenticode signing, and clean-VM verification.
 - Launch-session close is now device-bound; cross-device close regression coverage passes alongside provider-token revocation coverage.
 - Launch-session provider grants do not persist an unissued token, recover only stale claims with no provider token, and roll back token/claim state atomically on a failed finalization.
-- Latest full workspace verification completed on September 17, 2026: 34 Vitest files/168 tests, typecheck, all workspace builds, `git diff --check`, Rust fmt/check, and 14 native Rust tests passed. Subsequent targeted artifact/auth/provider checks and the 14-test native Named Pipe suite also pass.
+- Latest full workspace verification completed on September 17, 2026: 34 Vitest files/168 tests, typecheck, all workspace builds, `git diff --check`, Rust fmt/check, and 15 native Rust tests passed. Subsequent targeted artifact/auth/provider checks and the 15-test native Named Pipe suite also pass.
 - Tauri release packaging was rerun after the latest native changes and again produced the Windows executable, MSI, and NSIS bundles using only a test-only public-key environment value.
 
 The repository has a Windows CI workflow at `.github/workflows/quality.yml`.

@@ -5,9 +5,9 @@ use std::env;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 mod provider;
@@ -17,6 +17,9 @@ const ADAPTER_RELEASE_SHA256: &str = match option_env!("LUMATL_RENPY_ADAPTER_REL
     Some(value) => value,
     None => "development-renpy-adapter-signature",
 };
+
+const GAME_PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const GAME_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Serialize)]
 struct RuntimeInfo {
@@ -540,6 +543,49 @@ fn prepare_bootstrap(root: &Path) -> Result<PathBuf, String> {
     Ok(bootstrap)
 }
 
+fn wait_for_game_exit(
+    child: &mut Child,
+    mut heartbeat: impl FnMut() -> bool,
+    mut on_lease_failure: impl FnMut(&mut Child),
+) -> (&'static str, bool) {
+    let mut missed_heartbeats = 0u8;
+    let mut failed_lease = false;
+    let mut terminal_stage = "game_exited";
+    let mut next_heartbeat = Instant::now() + GAME_HEARTBEAT_INTERVAL;
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(_status)) => break,
+            Ok(None) => {
+                if Instant::now() >= next_heartbeat {
+                    next_heartbeat = Instant::now() + GAME_HEARTBEAT_INTERVAL;
+                    if heartbeat() {
+                        missed_heartbeats = 0;
+                    } else {
+                        missed_heartbeats = missed_heartbeats.saturating_add(1);
+                        if missed_heartbeats >= 3 {
+                            on_lease_failure(child);
+                            failed_lease = true;
+                            break;
+                        }
+                    }
+                }
+                thread::sleep(GAME_PROCESS_POLL_INTERVAL);
+            }
+            Err(_) => {
+                // A failed wait is not evidence that the game exited. Kill
+                // the child defensively and close the launch as failed so
+                // the server does not record a false clean exit.
+                let _ = child.kill();
+                terminal_stage = "failed";
+                break;
+            }
+        }
+    }
+
+    (terminal_stage, failed_lease)
+}
+
 fn launch_game_internal(
     game_path: String,
     executable: String,
@@ -598,48 +644,28 @@ fn launch_game_internal(
             "game_started",
             Some(provider_session_token.as_str()),
         );
-        let mut missed_heartbeats = 0u8;
-        let mut failed_lease = false;
-        let mut terminal_stage = "game_exited";
-        loop {
-            match child.try_wait() {
-                Ok(Some(_status)) => break,
-                Ok(None) => {
-                    thread::sleep(Duration::from_secs(30));
-                    if provider::post_launch_event(
-                        &api_base_url,
-                        &access_token,
-                        &launch_session_id,
-                        "heartbeat",
-                        Some(provider_session_token.as_str()),
-                    ) {
-                        missed_heartbeats = 0;
-                    } else {
-                        missed_heartbeats = missed_heartbeats.saturating_add(1);
-                        if missed_heartbeats >= 3 {
-                            let _ = child.kill();
-                            provider::post_launch_event(
-                                &api_base_url,
-                                &access_token,
-                                &launch_session_id,
-                                "failed",
-                                Some(provider_session_token.as_str()),
-                            );
-                            failed_lease = true;
-                            break;
-                        }
-                    }
-                }
-                Err(_) => {
-                    // A failed wait is not evidence that the game exited. Kill
-                    // the child defensively and close the launch as failed so
-                    // the server does not record a false clean exit.
-                    let _ = child.kill();
-                    terminal_stage = "failed";
-                    break;
-                }
-            }
-        }
+        let (terminal_stage, failed_lease) = wait_for_game_exit(
+            &mut child,
+            || {
+                provider::post_launch_event(
+                    &api_base_url,
+                    &access_token,
+                    &launch_session_id,
+                    "heartbeat",
+                    Some(provider_session_token.as_str()),
+                )
+            },
+            |child| {
+                let _ = child.kill();
+                provider::post_launch_event(
+                    &api_base_url,
+                    &access_token,
+                    &launch_session_id,
+                    "failed",
+                    Some(provider_session_token.as_str()),
+                );
+            },
+        );
         let _ = fs::remove_file(cleanup_bootstrap);
         let _ = fs::remove_file(cleanup_cache);
         cleanup_provider.stop();
@@ -778,7 +804,8 @@ mod tests {
     };
     use std::fs::{copy, create_dir_all, read_to_string, remove_dir_all, write};
     use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::process::Stdio;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
     use zeroize::Zeroizing;
 
     #[test]
@@ -989,5 +1016,27 @@ mod tests {
         );
         assert!(!root.join("game").join("zz_lumatl_bootstrap.rpyc").exists());
         remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn detects_a_delayed_process_exit_without_waiting_for_the_heartbeat_interval() {
+        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        let ping = PathBuf::from(system_root).join("System32").join("ping.exe");
+        let mut child = std::process::Command::new(ping)
+            .args(["127.0.0.1", "-n", "3"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("Windows ping.exe must be available");
+        let started = Instant::now();
+        let (terminal_stage, failed_lease) = super::wait_for_game_exit(&mut child, || true, |_| {});
+
+        assert_eq!(terminal_stage, "game_exited");
+        assert!(!failed_lease);
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "process exit detection waited too long"
+        );
     }
 }
