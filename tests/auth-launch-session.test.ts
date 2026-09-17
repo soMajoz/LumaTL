@@ -146,6 +146,14 @@ describe("authenticated launch sessions", () => {
       payload: { stage: "game_exited" },
     });
     expect(exited.statusCode).toBe(200);
+
+    const staleProviderHeartbeat = await app.inject({
+      method: "POST",
+      url: `/launch-sessions/${launch.json().session.id}/events`,
+      headers: { "x-lumatl-provider-token": artifact.json().provider_session_token },
+      payload: { stage: "heartbeat" },
+    });
+    expect(staleProviderHeartbeat.statusCode).toBe(401);
   });
 
   it("does not create a session for an uncovered game version", async () => {

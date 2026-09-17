@@ -317,7 +317,9 @@ function launchEventAuthorization(
   const providerToken = request.headers["x-lumatl-provider-token"];
   const expectedHash = authStore.providerTokenHashes.get(sessionId);
   if (
-    typeof providerToken === "string"
+    session.status === "active"
+    && Date.parse(session.expires_at) > Date.now()
+    && typeof providerToken === "string"
     && providerToken.trim()
     && expectedHash
     && opaqueTokenMatches(providerToken, expectedHash)
