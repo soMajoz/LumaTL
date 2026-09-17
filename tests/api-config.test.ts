@@ -10,6 +10,7 @@ const productionEnv = {
   LUMATL_BILLING_WEBHOOK_SECRET: "billing-secret",
   LUMATL_ARTIFACT_MASTER_KEY: "artifact-master-key",
   LUMATL_ALLOWED_ORIGINS: "https://lumatl.example, https://admin.lumatl.example",
+  LUMATL_METRICS_TOKEN: "m".repeat(48),
 } as NodeJS.ProcessEnv;
 
 describe("API runtime configuration", () => {
@@ -21,6 +22,7 @@ describe("API runtime configuration", () => {
     expect(readApiRuntimeConfig(productionEnv)).toEqual({
       authSecret: productionEnv.LUMATL_AUTH_SECRET,
       allowedOrigins: ["https://lumatl.example", "https://admin.lumatl.example"],
+      metricsToken: productionEnv.LUMATL_METRICS_TOKEN,
     });
   });
 
@@ -28,6 +30,7 @@ describe("API runtime configuration", () => {
     expect(readApiRuntimeConfig({ NODE_ENV: "test" })).toEqual({
       authSecret: "lumatl-development-secret-change-me",
       allowedOrigins: [],
+      metricsToken: undefined,
     });
   });
 });

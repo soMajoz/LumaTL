@@ -16,6 +16,7 @@ The API must fail closed in `NODE_ENV=production`. Provide:
 - `LUMATL_MANIFEST_PUBLIC_KEY`
 - `LUMATL_LOADER_UPDATE_PUBLIC_KEY`
 - `LUMATL_BILLING_WEBHOOK_SECRET`
+- `LUMATL_METRICS_TOKEN` with at least 32 random characters
 - `LUMATL_ALLOWED_ORIGINS`
 - `LUMATL_S3_BUCKET` plus either `LUMATL_S3_KMS_KEY_ID` or `LUMATL_ARTIFACT_MASTER_KEY`
 - S3 credentials through the deployment secret manager, never through Git
@@ -47,6 +48,10 @@ Invoke-RestMethod https://api.example.com/ready
 ```
 
 `/health` is liveness. `/ready` is the deployment readiness probe and checks PostgreSQL when persistence is enabled.
+
+`/metrics` exposes Prometheus text metrics and requires the `x-lumatl-metrics-token` header in production. The API also returns an `x-request-id` correlation header; retain it in deployment logs and support reports when diagnosing a launch or upload.
+
+Prometheus alert rules are provided in `docs/operations/prometheus-alerts.yml`. Configure the scrape job name as `lumatl-api` or adjust the `job` matcher when importing the rules.
 
 ## Catalog and title onboarding
 

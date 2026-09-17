@@ -78,6 +78,7 @@ import { verifyLoaderUpdateManifest, verifyManifestSignature } from "../../../to
 import { engineAdapters, findEngineAdapter, negotiateAdapterCompatibility } from "./adapters.js";
 import { readApiRuntimeConfig } from "./config.js";
 import { InMemoryRateLimiter, positiveEnvNumber } from "./rate-limit.js";
+import { createMetrics, recordEvent, recordRequest, recordResponse, renderPrometheus } from "./metrics.js";
 
 const artifactMaxBytes = positiveEnvNumber(process.env, "LUMATL_ARTIFACT_MAX_BYTES", 128 * 1024 * 1024);
 const apiBodyLimit = positiveEnvNumber(process.env, "LUMATL_API_BODY_LIMIT_BYTES", Math.ceil(artifactMaxBytes * 2.5));
@@ -107,6 +108,7 @@ const providerArtifactIssued = new Set<string>();
 const installationStore = new Map<string, import("@lumatl/shared-types").GameInstallation>();
 const artifactRepository: TranslationArtifactRepository = createS3ArtifactRepositoryFromEnv() ?? createTranslationArtifactRepository();
 const authSecret = runtimeConfig.authSecret;
+const metrics = createMetrics();
 const persistencePool = process.env.DATABASE_URL && process.env.NODE_ENV !== "test" ? createPostgresPool() : null;
 if (
   process.env.NODE_ENV === "test"
@@ -131,6 +133,19 @@ let subscriptionReconcileTimer: NodeJS.Timeout | undefined;
 let notificationOutboxTimer: NodeJS.Timeout | undefined;
 let housekeepingTimer: NodeJS.Timeout | undefined;
 const memoryRateLimiter = new InMemoryRateLimiter();
+
+function requestRouteLabel(request: { url: string; routeOptions?: { url?: string } }): string {
+  return request.routeOptions?.url ?? request.url.split("?")[0].replace(/\/[0-9a-f]{8,}(?:-[0-9a-f-]+)?(?=\/|$)/gi, "/:id");
+}
+
+app.addHook("onRequest", async (request, reply) => {
+  recordRequest(metrics, request.method);
+  reply.header("x-request-id", request.id);
+});
+
+app.addHook("onResponse", async (request) => {
+  recordResponse(metrics, request.method, requestRouteLabel(request), request.raw.statusCode ?? 200);
+});
 
 function bearerToken(request: { headers: Record<string, string | string[] | undefined> }): string | null {
   const header = request.headers.authorization;
@@ -578,6 +593,14 @@ app.get("/ready", async (_request, reply) => {
     return reply.code(503).send({ ok: false, service: "lumatl-api", database: "unavailable" });
   }
 });
+app.get("/metrics", async (request, reply) => {
+  const configuredToken = runtimeConfig.metricsToken;
+  const suppliedToken = request.headers["x-lumatl-metrics-token"];
+  if (configuredToken && (typeof suppliedToken !== "string" || suppliedToken !== configuredToken)) {
+    return reply.code(401).send({ error: "metrics_authentication_required" });
+  }
+  return reply.type("text/plain; version=0.0.4").send(renderPrometheus(metrics));
+});
 app.get("/runtime/adapters", async () => ({ adapters: engineAdapters }));
 app.get("/updates/loader", async (request, reply) => {
   const currentVersion = process.env.LUMATL_LOADER_VERSION ?? "0.1.0";
@@ -772,6 +795,7 @@ app.post("/games/:id/installations", async (request, reply) => {
     const persistedId = await upsertInstallation(persistencePool, installation);
     installation.id = persistedId;
   }
+  recordEvent(metrics, "installation_registered");
   installationStore.set(installation.id, installation);
   return reply.code(201).send({ installation });
 });
@@ -1074,6 +1098,7 @@ app.post("/games/:id/releases", async (request, reply) => {
   };
   if (persistencePool) await insertRelease(persistencePool, release);
   releaseStore.set(release.id, release);
+  recordEvent(metrics, "release_created");
   await recordAudit(auth.user.id, "release_uploaded", "translation_release", release.id, { game_id: gameId, package_id: release.package_id });
   return reply.code(201).send({ release });
 });
@@ -1129,6 +1154,7 @@ app.post("/releases/:id/artifact", async (request, reply) => {
     const artifactErrors = validateUploadedArtifact({ release, manifest, ciphertext, dataKey });
     if (artifactErrors.length) return reply.code(400).send({ error: "invalid_artifact", details: artifactErrors });
     await artifactRepository.put({ package_id: release.package_id, manifest, ciphertext, data_key: dataKey });
+    recordEvent(metrics, "artifact_uploaded");
   } finally {
     dataKey.fill(0);
     ciphertext.fill(0);
@@ -1322,6 +1348,7 @@ app.post("/games/:id/sources", async (request, reply) => {
   });
   if (persistencePool) await insertSource(persistencePool, source);
   supportStore.sources.set(source.id, source);
+  recordEvent(metrics, "source_proposed");
   return reply.code(201).send({ source });
 });
 app.patch("/sources/:id/status", async (request, reply) => {
@@ -1386,6 +1413,7 @@ app.post("/bug-reports", async (request, reply) => {
   }
   supportStore.bugReports.set(report.id, report);
   addNotifications(supportStore, notifications);
+  recordEvent(metrics, "bug_report_created");
   return reply.code(201).send({ report, notifications_created: notifications.length });
 });
 app.get("/notifications", async (request, reply) => {
@@ -1440,6 +1468,7 @@ app.patch("/admin/bug-reports/:id/status", async (request, reply) => {
   if (persistencePool) await updateBugReportStatus(persistencePool, report.id, status, nextResolutionReleaseId);
   supportStore.bugReports.set(report.id, updated);
   await recordAudit(auth.user.id, "bug_report_status_changed", "bug_report", report.id, { from: report.status, to: status, resolution_release_id: nextResolutionReleaseId ?? null });
+  recordEvent(metrics, "bug_report_status_changed");
   return { report: updated };
 });
 app.get("/chat/spaces", async (request, reply) => {
@@ -1606,6 +1635,7 @@ app.post("/launch-sessions", async (request, reply) => {
   }
   await recordLaunchJournal(grant.session.id, auth.user.id, "session_created", { game_id: gameId, game_version: gameVersion });
   await recordLaunchJournal(grant.session.id, auth.user.id, "entitlement_verified", { release_id: selection.release.id });
+  recordEvent(metrics, "launch_session_created");
   return reply.code(201).send({
     session: grant.session,
     release: selection.release,
@@ -1677,6 +1707,7 @@ app.post("/launch-sessions/:id/provider-grant", async (request, reply) => {
     providerArtifactIssued.add(session.id);
   }
   await recordLaunchJournal(session.id, auth.user.id, "artifact_claimed", { release_id: release.id });
+  recordEvent(metrics, "provider_grant_issued");
   const providerSessionToken = rotateProviderSessionToken(authStore, session.id);
   if (!providerSessionToken) return reply.code(409).send({ error: "launch_session_expired" });
   if (persistencePool) await updateProviderTokenHash(persistencePool, session.id, hashOpaqueToken(providerSessionToken));

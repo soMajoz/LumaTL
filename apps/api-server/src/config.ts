@@ -3,6 +3,7 @@ const DEVELOPMENT_AUTH_SECRET = "lumatl-development-secret-change-me";
 export type ApiRuntimeConfig = {
   authSecret: string;
   allowedOrigins: readonly string[];
+  metricsToken: string | undefined;
 };
 
 function splitOrigins(value: string | undefined): string[] {
@@ -15,7 +16,8 @@ function splitOrigins(value: string | undefined): string[] {
 export function readApiRuntimeConfig(env: NodeJS.ProcessEnv = process.env): ApiRuntimeConfig {
   const authSecret = env.LUMATL_AUTH_SECRET ?? DEVELOPMENT_AUTH_SECRET;
   const allowedOrigins = splitOrigins(env.LUMATL_ALLOWED_ORIGINS);
-  if (env.NODE_ENV !== "production") return { authSecret, allowedOrigins };
+  const metricsToken = env.LUMATL_METRICS_TOKEN?.trim() || undefined;
+  if (env.NODE_ENV !== "production") return { authSecret, allowedOrigins, metricsToken };
 
   const missing: string[] = [];
   if (!env.LUMATL_AUTH_SECRET || env.LUMATL_AUTH_SECRET === DEVELOPMENT_AUTH_SECRET || env.LUMATL_AUTH_SECRET.length < 32) {
@@ -32,8 +34,9 @@ export function readApiRuntimeConfig(env: NodeJS.ProcessEnv = process.env): ApiR
     missing.push("LUMATL_ARTIFACT_MASTER_KEY when S3 KMS is not configured");
   }
   if (allowedOrigins.length === 0) missing.push("LUMATL_ALLOWED_ORIGINS");
+  if (!metricsToken || metricsToken.length < 32) missing.push("LUMATL_METRICS_TOKEN (at least 32 random characters)");
   if (missing.length > 0) {
     throw new Error(`production configuration invalid: ${missing.join(", ")}`);
   }
-  return { authSecret, allowedOrigins };
+  return { authSecret, allowedOrigins, metricsToken };
 }

@@ -58,6 +58,8 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 - Subscription expiry reconciliation.
 - Notification outbox with retryable database processing.
 - `/health` liveness and `/ready` PostgreSQL readiness.
+- Authenticated Prometheus-compatible `/metrics` endpoint, `x-request-id` correlation headers, and HTTP request/response counters.
+- Deployable Prometheus alert rules at `docs/operations/prometheus-alerts.yml` for API availability, readiness, 5xx, pressure, launch, and provider-grant failures.
 - Configurable rate limits for authentication, webhooks, reports, artifact uploads, launches, and chat writes.
 - Housekeeping for expired launch sessions, auth revocations, and rate-limit windows.
 - Production startup fails closed without strong secrets, PostgreSQL, verification keys, artifact storage/encryption, webhook secret, and allowed browser origins.
@@ -181,7 +183,7 @@ POST /chat/threads/:id/messages
 
 Latest local verification:
 
-- `pnpm test`: 33 test files, 122 tests passed.
+- `pnpm test`: 34 test files, 125 tests passed.
 - Current post-checkpoint target includes strict API/shared input validation, exact-installation launch enforcement, translator source proposals, multi-category catalog hydration, explicit launcher candidate confirmation, provider URL/path hardening, and staging smoke installation registration.
 - `pnpm typecheck`: passed.
 - `pnpm build`: API, admin panel, website, desktop, package-builder, and Ren'Py inspector passed.

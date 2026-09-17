@@ -19,6 +19,13 @@ describe("demo API release selection", () => {
     expect(ready.json()).toMatchObject({ ok: true, service: "lumatl-api" });
   });
 
+  it("exposes correlation ids and development metrics", async () => {
+    const response = await app.inject({ method: "GET", url: "/metrics" });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["x-request-id"]).toEqual(expect.any(String));
+    expect(response.body).toContain("lumatl_http_requests_total");
+  });
+
   it("resolves the latest published release for version 3", () => {
     const result = resolveGameRelease("game-aurora", "3", undefined, "vip");
 

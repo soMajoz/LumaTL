@@ -1,0 +1,63 @@
+groups:
+  - name: lumatl-api
+    rules:
+      - alert: LumaTLApiDown
+        expr: up{job="lumatl-api"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: LumaTL API is unavailable
+          description: The API target has been down for more than two minutes.
+
+      - alert: LumaTLApiHigh5xxRate
+        expr: |
+          (
+            sum(rate(lumatl_http_responses_total{job="lumatl-api",status=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(lumatl_http_responses_total{job="lumatl-api"}[5m])), 1)
+          ) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: LumaTL API has an elevated 5xx rate
+          description: More than five percent of API responses have been 5xx for ten minutes.
+
+      - alert: LumaTLApiNotReady
+        expr: increase(lumatl_http_responses_total{job="lumatl-api",route="/ready",status="503"}[5m]) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: LumaTL API readiness is failing
+          description: PostgreSQL readiness has returned 503 responses during the last five minutes.
+
+      - alert: LumaTLApiTooManyActiveRequests
+        expr: lumatl_http_active_requests{job="lumatl-api"} > 250
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: LumaTL API has too many active requests
+          description: Active requests exceeded the configured operational threshold.
+
+      - alert: LumaTLLaunchSessionFailures
+        expr: |
+          increase(lumatl_http_responses_total{job="lumatl-api",route="/launch-sessions",status=~"4..|5.."}[15m]) > 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: LumaTL launch sessions are failing
+          description: More than twenty launch-session requests failed in fifteen minutes.
+
+      - alert: LumaTLProviderGrantFailures
+        expr: |
+          increase(lumatl_http_responses_total{job="lumatl-api",route="/launch-sessions/:id/provider-grant",status=~"4..|5.."}[15m]) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: LumaTL provider grants are failing
+          description: Provider grant requests are failing repeatedly and may block translated launches.
