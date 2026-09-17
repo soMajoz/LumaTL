@@ -570,7 +570,8 @@ app.addHook("onRequest", async (request, reply) => {
 
 app.addHook("preHandler", async (request) => {
   if (!persistencePool || !bearerToken(request)) return;
-  await authoritativeAuthenticatedRequest(request);
+  const auth = await authoritativeAuthenticatedRequest(request);
+  if (auth && requiresAuthoritativeReleaseState(request.url)) await refreshAuthoritativeReleaseState();
 });
 
 function actorFor(auth: NonNullable<ReturnType<typeof authenticatedRequest>>): ReleaseWorkflowActor {
@@ -782,6 +783,33 @@ async function runHousekeeping(): Promise<void> {
     );
   }
   recordJobSuccess(metrics, "housekeeping");
+}
+
+function requiresAuthoritativeReleaseState(url: string): boolean {
+  const path = url.split("?")[0];
+  return /^\/games\/[^/]+\/releases$/.test(path)
+    || path === "/releases"
+    || path.startsWith("/releases/")
+    || path === "/approval-requests"
+    || path.startsWith("/approval-requests/")
+    || path === "/release-archives"
+    || path.startsWith("/release-archives/")
+    || /^\/launch-sessions\/[^/]+\/provider-grant$/.test(path);
+}
+
+async function refreshAuthoritativeReleaseState(): Promise<void> {
+  if (!persistencePool) return;
+  const [releases, approvalRequests, archives] = await Promise.all([
+    loadAllReleases(persistencePool),
+    loadApprovalRequests(persistencePool),
+    loadReleaseArchives(persistencePool),
+  ]);
+  releaseStore.clear();
+  for (const release of releases) releaseStore.set(release.id, release);
+  approvalStore.clear();
+  for (const approvalRequest of approvalRequests) approvalStore.set(approvalRequest.id, approvalRequest);
+  archiveStore.clear();
+  for (const archive of archives) archiveStore.set(archive.id, archive);
 }
 
 app.get("/health", async () => ({ ok: true, service: "lumatl-api" }));

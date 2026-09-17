@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { insertApprovalRequest, insertRelease, loadPublishedReleases, updateApprovalRequest, updateReleaseStatus, type ReleaseRepositoryClient } from "../apps/api-server/src/db/release-repository";
+import { insertApprovalRequest, insertRelease, loadAllReleases, loadApprovalRequests, loadPublishedReleases, loadReleaseArchives, updateApprovalRequest, updateReleaseStatus, type ReleaseRepositoryClient } from "../apps/api-server/src/db/release-repository";
 
 describe("release repository", () => {
   it("maps normalized release compatibility rows to shared immutable contracts", async () => {
@@ -63,5 +63,60 @@ describe("release repository", () => {
     expect(queries.filter((query) => query.text.includes("UPDATE translation_releases"))).toHaveLength(1);
     expect(queries.filter((query) => query.text.includes("INSERT INTO approval_requests"))).toHaveLength(1);
     expect(queries.filter((query) => query.text.includes("UPDATE approval_requests"))).toHaveLength(1);
+  });
+
+  it("loads release, approval, and active archive state from persistence", async () => {
+    const client: ReleaseRepositoryClient = {
+      async query(text) {
+        if (text.includes("FROM translation_releases")) {
+          return {
+            rows: [{
+              id: "release-current",
+              game_id: "game-aurora",
+              created_by: "publisher-1",
+              engine: "renpy",
+              translation_version: "4.0.0",
+              package_id: "package-current",
+              tier: "vip",
+              status: "published",
+              published_at: "2026-09-17T00:00:00.000Z",
+              release_sequence: 8,
+              kind: "exact",
+              game_version: "3",
+              fingerprint: null,
+            }],
+          };
+        }
+        if (text.includes("FROM approval_requests")) {
+          return {
+            rows: [{
+              id: "approval-current",
+              release_id: "release-current",
+              game_id: "game-aurora",
+              kind: "publish",
+              requested_by: "publisher-1",
+              status: "pending",
+              created_at: "2026-09-17T00:00:00.000Z",
+            }],
+          };
+        }
+        return {
+          rows: [{
+            id: "archive-current",
+            release_id: "release-old",
+            snapshot: { id: "release-old" },
+            archived_by: "admin-1",
+            reason: "retired",
+            archived_at: "2026-09-16T00:00:00.000Z",
+            purged_at: null,
+            purged_by: null,
+          }],
+        };
+      },
+    };
+
+    await expect(loadAllReleases(client)).resolves.toHaveLength(1);
+    await expect(loadApprovalRequests(client)).resolves.toMatchObject([{ id: "approval-current", status: "pending" }]);
+    await expect(loadReleaseArchives(client)).resolves.toMatchObject([{ id: "archive-current", release_id: "release-old" }]);
   });
 });
