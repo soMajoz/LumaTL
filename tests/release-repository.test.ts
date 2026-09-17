@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decideApprovalWithTransition, insertApprovalRequest, insertRelease, loadAllReleases, loadApprovalRequests, loadPublishedReleases, loadReleaseArchives, updateApprovalRequest, updateReleaseStatus, type ReleaseRepositoryClient } from "../apps/api-server/src/db/release-repository";
+import { decideApprovalWithTransition, insertApprovalRequest, insertRelease, loadAllReleases, loadApprovalRequests, loadPublishedReleases, loadReleaseArchives, transitionReleaseWithAudit, updateApprovalRequest, updateReleaseStatus, type ReleaseRepositoryClient } from "../apps/api-server/src/db/release-repository";
 
 describe("release repository", () => {
   it("maps normalized release compatibility rows to shared immutable contracts", async () => {
@@ -226,6 +226,97 @@ describe("release repository", () => {
         target_type: "approval_request",
         target_id: "approval-raced",
         details: {},
+      },
+    })).resolves.toBe(false);
+
+    expect(queries).toContain("ROLLBACK");
+    expect(queries).not.toContain("COMMIT");
+    expect(queries.some((query) => query.includes("INSERT INTO audit_events"))).toBe(false);
+  });
+
+  it("commits a direct release transition, archive, and audit as one transaction", async () => {
+    const queries: string[] = [];
+    const client: ReleaseRepositoryClient = {
+      async query(text) {
+        queries.push(text);
+        if (text.includes("UPDATE translation_releases")) return { rows: [{ id: "release-direct" }] };
+        return { rows: [] };
+      },
+    };
+    const release = {
+      id: "release-direct",
+      game_id: "game-aurora",
+      engine: "renpy" as const,
+      compatibility: { kind: "exact" as const, game_version: "3" },
+      translation_version: "3.0.0",
+      package_id: "package-direct",
+      tier: "vip" as const,
+      status: "withdrawn" as const,
+      published_at: null,
+      release_sequence: 9,
+      created_by: "admin-1",
+    };
+
+    await expect(transitionReleaseWithAudit(client, {
+      current_release: release,
+      updated_release: { ...release, status: "archived" },
+      archive: {
+        id: "archive-direct",
+        release_id: release.id,
+        snapshot: release,
+        archived_by: "admin-1",
+        reason: "retired",
+        archived_at: "2026-09-17T00:00:00.000Z",
+      },
+      audit: {
+        id: "audit-direct",
+        actor_id: "admin-1",
+        event_type: "release_state_changed",
+        target_type: "translation_release",
+        target_id: release.id,
+        details: { status: "archived" },
+      },
+    })).resolves.toBe(true);
+
+    expect(queries[0]).toBe("BEGIN");
+    expect(queries.some((query) => query.includes("INSERT INTO translation_release_archive"))).toBe(true);
+    expect(queries.some((query) => query.includes("INSERT INTO audit_events"))).toBe(true);
+    expect(queries.at(-1)).toBe("COMMIT");
+  });
+
+  it("rolls back a direct release transition when the status is stale", async () => {
+    const queries: string[] = [];
+    const client: ReleaseRepositoryClient = {
+      async query(text) {
+        queries.push(text);
+        if (text.includes("UPDATE translation_releases")) return { rows: [] };
+        return { rows: [] };
+      },
+    };
+    const release = {
+      id: "release-stale",
+      game_id: "game-aurora",
+      engine: "renpy" as const,
+      compatibility: { kind: "exact" as const, game_version: "3" },
+      translation_version: "3.0.0",
+      package_id: "package-stale",
+      tier: "vip" as const,
+      status: "approved" as const,
+      published_at: null,
+      release_sequence: 10,
+      created_by: "admin-1",
+    };
+
+    await expect(transitionReleaseWithAudit(client, {
+      current_release: release,
+      updated_release: { ...release, status: "published" },
+      audit: {
+        id: "audit-stale",
+        actor_id: "admin-1",
+        event_type: "release_state_changed",
+        target_type: "translation_release",
+        target_id: release.id,
+        details: { status: "published" },
       },
     })).resolves.toBe(false);
 

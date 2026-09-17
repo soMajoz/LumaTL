@@ -235,3 +235,40 @@ export async function decideApprovalWithTransition(
     throw error;
   }
 }
+
+class ReleaseTransitionConflict extends Error {}
+
+export async function transitionReleaseWithAudit(
+  client: ReleaseRepositoryClient,
+  input: {
+    current_release: TranslationRelease;
+    updated_release: TranslationRelease;
+    archive?: TranslationReleaseArchive;
+    audit: AuditEventInput;
+  },
+): Promise<boolean> {
+  try {
+    return await withTransaction(client, async (runner) => {
+      const release = await runner.query(
+        `UPDATE translation_releases
+            SET status = $1, published_at = $2, updated_at = NOW()
+          WHERE id = $3 AND status = $4
+          RETURNING id`,
+        [
+          input.updated_release.status,
+          input.updated_release.published_at,
+          input.updated_release.id,
+          input.current_release.status,
+        ],
+      );
+      if (release.rows.length === 0) throw new ReleaseTransitionConflict();
+
+      if (input.archive) await insertReleaseArchive(runner, input.archive);
+      await insertAuditEvent(runner, input.audit);
+      return true;
+    });
+  } catch (error) {
+    if (error instanceof ReleaseTransitionConflict) return false;
+    throw error;
+  }
+}

@@ -70,10 +70,10 @@ import {
   loadApprovalRequests,
   loadReleaseArchives,
   loadPublishedReleases,
-  insertReleaseArchive,
   decideApprovalWithTransition,
   purgeReleaseArchive,
   purgeReleaseArchiveWithAudit,
+  transitionReleaseWithAudit,
   updateReleaseStatus,
 } from "./db/release-repository.js";
 import { ArtifactAlreadyExistsError, createProviderArtifact, createTranslationArtifactRepository, decodeBase64UrlStrict, seedDemoArtifacts, validateUploadedArtifact, type TranslationArtifactRepository } from "./translation-artifacts.js";
@@ -1515,20 +1515,43 @@ app.post("/releases/:id/actions", async (request, reply) => {
     await recordAudit(auth.user.id, "approval_requested", "approval_request", approvalRequest.id, { release_id: release.id, action });
     return reply.code(202).send({ approval_request: approvalRequest, release });
   }
-  if (decision.next_status === "archived") {
-    const archive: TranslationReleaseArchive = {
+  const updatedRelease: TranslationRelease = {
+    ...release,
+    status: decision.next_status,
+    ...(decision.next_status === "published" && !release.published_at
+      ? { published_at: new Date().toISOString() }
+      : {}),
+  };
+  const archive: TranslationReleaseArchive | undefined = decision.next_status === "archived"
+    ? {
       id: `archive-${randomUUID()}`,
       release_id: release.id,
       snapshot: { ...release },
       archived_by: auth.user.id,
       reason: optionalText(body.reason, inputLimits.reason),
       archived_at: new Date().toISOString(),
-    };
-    if (persistencePool) await insertReleaseArchive(persistencePool, archive);
-    archiveStore.set(archive.id, archive);
+    }
+    : undefined;
+  const audit = {
+    id: `audit-${randomUUID()}`,
+    actor_id: auth.user.id,
+    event_type: "release_state_changed",
+    target_type: "translation_release",
+    target_id: release.id,
+    details: { action, status: updatedRelease.status },
+  };
+  if (persistencePool) {
+    const applied = await transitionReleaseWithAudit(persistencePool, {
+      current_release: release,
+      updated_release: updatedRelease,
+      archive,
+      audit,
+    });
+    if (!applied) return reply.code(409).send({ error: "release_state_changed" });
   }
-  const updatedRelease = await setReleaseStatus(release, decision.next_status);
-  await recordAudit(auth.user.id, "release_state_changed", "translation_release", release.id, { action, status: updatedRelease.status });
+  releaseStore.set(updatedRelease.id, updatedRelease);
+  if (archive) archiveStore.set(archive.id, archive);
+  if (!persistencePool) await recordAudit(auth.user.id, audit.event_type, audit.target_type, audit.target_id, audit.details);
   return { release: updatedRelease };
 });
 app.get("/release-archives", async (request, reply) => {
