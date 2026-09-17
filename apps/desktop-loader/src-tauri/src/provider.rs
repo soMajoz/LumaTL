@@ -58,14 +58,60 @@ pub struct ProviderGrantResponse {
     pub provider_artifact: ProviderArtifact,
 }
 
+#[derive(Deserialize)]
+struct InstallationResponse {
+    pub installation: InstallationRecord,
+}
+
+#[derive(Deserialize)]
+pub struct InstallationRecord {
+    pub id: String,
+}
+
+pub(crate) fn is_allowed_api_url(url: &str) -> bool {
+    let url = url.trim_end_matches('/');
+    if url.is_empty() || url.contains(['\r', '\n']) {
+        return false;
+    }
+    let (scheme, authority) = if let Some(value) = url.strip_prefix("https://") {
+        ("https", value.split('/').next().unwrap_or_default())
+    } else if let Some(value) = url.strip_prefix("http://") {
+        ("http", value.split('/').next().unwrap_or_default())
+    } else {
+        return false;
+    };
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    if scheme == "https" {
+        return true;
+    }
+    if !cfg!(debug_assertions) {
+        return false;
+    }
+    let host = authority
+        .rsplit_once(':')
+        .map(|(host, _port)| host)
+        .unwrap_or(authority)
+        .trim_matches(['[', ']']);
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+pub(crate) fn is_safe_path_segment(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && !value.contains(['/', '\\', '?', '#', '%', '\r', '\n'])
+}
+
 pub fn fetch_provider_grant(
     api_base_url: &str,
     access_token: &str,
     launch_session_id: &str,
 ) -> Result<ProviderGrantResponse, String> {
-    if api_base_url.contains(['\r', '\n'])
+    if !is_allowed_api_url(api_base_url)
         || access_token.trim().is_empty()
-        || launch_session_id.is_empty()
+        || access_token.contains(['\r', '\n'])
+        || !is_safe_path_segment(launch_session_id)
     {
         return Err("provider artifact request is invalid".to_string());
     }
@@ -76,10 +122,58 @@ pub fn fetch_provider_grant(
     );
     ureq::post(&url)
         .set("Authorization", &format!("Bearer {access_token}"))
+        .set("X-LumaTL-Native", "1")
         .call()
         .map_err(|error| format!("could not download translation artifact: {error}"))?
         .into_json::<ProviderGrantResponse>()
         .map_err(|error| format!("could not decode translation artifact: {error}"))
+}
+
+pub fn register_installation(
+    api_base_url: &str,
+    access_token: &str,
+    game_id: &str,
+    device_id: &str,
+    path: &str,
+    executable_path: &str,
+    detected_version: &str,
+    fingerprint: &str,
+) -> Result<InstallationRecord, String> {
+    if !is_allowed_api_url(api_base_url)
+        || access_token.trim().is_empty()
+        || access_token.contains(['\r', '\n'])
+        || !is_safe_path_segment(game_id)
+        || !is_safe_path_segment(device_id)
+        || path.trim().is_empty()
+        || executable_path.trim().is_empty()
+        || detected_version.trim().is_empty()
+        || fingerprint.trim().is_empty()
+        || path.contains('\0')
+        || executable_path.contains('\0')
+        || detected_version.contains(['\r', '\n'])
+        || fingerprint.contains(['\r', '\n'])
+    {
+        return Err("installation registration request is invalid".to_string());
+    }
+    let url = format!(
+        "{}/games/{}/installations",
+        api_base_url.trim_end_matches('/'),
+        game_id
+    );
+    ureq::post(&url)
+        .set("Authorization", &format!("Bearer {access_token}"))
+        .set("X-LumaTL-Native", "1")
+        .send_json(serde_json::json!({
+            "device_id": device_id,
+            "path": path,
+            "executable_path": executable_path,
+            "detected_version": detected_version,
+            "fingerprint": fingerprint,
+        }))
+        .map_err(|error| format!("could not register game installation: {error}"))?
+        .into_json::<InstallationResponse>()
+        .map(|response| response.installation)
+        .map_err(|error| format!("could not decode installation registration: {error}"))
 }
 
 pub fn post_launch_event(
@@ -87,16 +181,62 @@ pub fn post_launch_event(
     access_token: &str,
     launch_session_id: &str,
     stage: &str,
+    provider_session_token: Option<&str>,
 ) -> bool {
+    if !is_allowed_api_url(api_base_url)
+        || access_token.trim().is_empty()
+        || access_token.contains(['\r', '\n'])
+        || !is_safe_path_segment(launch_session_id)
+        || stage.is_empty()
+        || stage.len() > 64
+        || stage.contains(['\r', '\n'])
+        || provider_session_token
+            .is_some_and(|token| token.trim().is_empty() || token.contains(['\r', '\n']))
+    {
+        return false;
+    }
     let url = format!(
         "{}/launch-sessions/{}/events",
         api_base_url.trim_end_matches('/'),
         launch_session_id
     );
-    ureq::post(&url)
+    let request = ureq::post(&url)
         .set("Authorization", &format!("Bearer {access_token}"))
+        .set(
+            "X-LumaTL-Provider-Token",
+            provider_session_token.unwrap_or_default(),
+        );
+    request
         .send_json(serde_json::json!({ "stage": stage }))
         .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_allowed_api_url, is_safe_path_segment};
+
+    #[test]
+    fn accepts_https_and_debug_loopback_only() {
+        assert!(is_allowed_api_url("https://api.example.com"));
+        assert!(is_allowed_api_url("https://api.example.com/"));
+        if cfg!(debug_assertions) {
+            assert!(is_allowed_api_url("http://127.0.0.1:4317"));
+            assert!(is_allowed_api_url("http://localhost:4317"));
+        } else {
+            assert!(!is_allowed_api_url("http://127.0.0.1:4317"));
+        }
+        assert!(!is_allowed_api_url("http://api.example.com"));
+        assert!(!is_allowed_api_url("https://api.example.com\r\nx"));
+    }
+
+    #[test]
+    fn rejects_session_path_injection() {
+        assert!(is_safe_path_segment("launch-123"));
+        assert!(!is_safe_path_segment(""));
+        assert!(!is_safe_path_segment("launch/other"));
+        assert!(!is_safe_path_segment("launch?query"));
+        assert!(!is_safe_path_segment("launch%2Fother"));
+    }
 }
 
 #[cfg(windows)]
@@ -123,8 +263,8 @@ mod windows_provider {
     };
     use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, PIPE_ACCESS_DUPLEX};
     use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_MESSAGE,
-        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_WAIT,
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
     use zeroize::{Zeroize, Zeroizing};
 
@@ -324,8 +464,8 @@ mod windows_provider {
                     CreateNamedPipeW(
                         name.as_ptr(),
                         PIPE_ACCESS_DUPLEX,
-                        PIPE_TYPE_MESSAGE
-                            | PIPE_READMODE_MESSAGE
+                        PIPE_TYPE_BYTE
+                            | PIPE_READMODE_BYTE
                             | PIPE_WAIT
                             | PIPE_REJECT_REMOTE_CLIENTS,
                         1,

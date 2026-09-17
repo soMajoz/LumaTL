@@ -4,7 +4,7 @@ import { checkLoaderUpdateNative, createChatThread, createLaunchSession, discove
 import type { AuthenticatedUser, ChatMessage, ChatThread, EngineId, GameIdentityRules, GameSource } from "@lumatl/shared-types";
 
 type Tier = "Free" | "VIP" | "Premium";
-type Game = { id: string; title: string; subtitle: string; genre: string; tier: Tier; color: string; mark: string; engine: EngineId; adapterAvailable: boolean; identityRules?: GameIdentityRules; version: string; installedVersions: string[]; progress?: number; installed?: boolean; updated?: boolean };
+type Game = { id: string; title: string; subtitle: string; genre: string; genres: string[]; tier: Tier; color: string; mark: string; engine: EngineId; adapterAvailable: boolean; identityRules?: GameIdentityRules; version: string; installedVersions: string[]; progress?: number; installed?: boolean; updated?: boolean };
 
 const games: Game[] = [];
 
@@ -39,6 +39,7 @@ export function App() {
         title: game.title,
         subtitle: game.slug.replaceAll("-", " "),
         genre: game.genres[0] ?? "Uncategorized",
+        genres: game.genres,
         tier: (game.subscription_tier[0].toUpperCase() + game.subscription_tier.slice(1)) as Tier,
         color: colors[index % colors.length],
         mark: game.title.split(" ").map((word) => word[0]).join("").slice(0, 2),
@@ -61,10 +62,15 @@ export function App() {
 
   const filtered = useMemo(() => catalog.filter((game) => {
     const matchesQuery = `${game.title} ${game.subtitle}`.toLowerCase().includes(query.toLowerCase());
-    const matchesGenre = genre === "All genres" || game.genre === genre;
+    const matchesGenre = genre === "All genres" || game.genres.includes(genre);
     const matchesTier = tier === "All tiers" || game.tier === tier;
-    return matchesQuery && matchesGenre && matchesTier;
-  }), [catalog, query, genre, tier]);
+    const matchesSection = section === "Library"
+      ? Boolean(game.installed)
+      : section === "Updates"
+        ? Boolean(game.updated)
+        : true;
+    return matchesQuery && matchesGenre && matchesTier && matchesSection;
+  }), [catalog, query, genre, tier, section]);
   const featured = catalog.find((game) => game.updated) ?? catalog[0];
   const installedCount = catalog.filter((game) => game.installed).length;
   const updateCount = catalog.filter((game) => game.updated).length;
@@ -88,7 +94,7 @@ export function App() {
         <section className="page-heading"><div><p className="eyebrow"><Sparkles size={14} /> Personal library</p><h1>Stories in your light.</h1><p className="heading-copy">Translations are ready when you are. Your games stay on your device.</p></div><div className="heading-stat"><b>{installedCount}</b><span>installed<br />translations</span></div></section>
         {featured && <section className="feature-strip"><div className="feature-art"><div className="art-ring ring-one" /><div className="art-ring ring-two" /><span>{featured.mark}</span></div><div className="feature-copy"><div className="feature-meta"><span className="new-dot" />{featured.updated ? "New translation available" : "Latest catalog release"}</div><h2>{featured.title}</h2><p>{featured.engine} · translation version {featured.version}</p></div><button className="button primary" onClick={() => setSelected(featured)}><Download size={16} />{featured.updated ? "Review update" : "Open title"}</button></section>}
         <section className="catalog-tools"><div className="section-title"><h2>{section === "Updates" ? "Updates" : section === "Browse catalog" ? "Browse catalog" : "Your library"}</h2><span>{filtered.length} titles</span></div><div className="filters"><label className="search"><Search size={17} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search titles" /></label><select value={genre} onChange={(event) => setGenre(event.target.value)}><option>All genres</option>{genres.map((item) => <option key={item}>{item}</option>)}</select><select value={tier} onChange={(event) => setTier(event.target.value)}><option>All tiers</option><option>Free</option><option>VIP</option><option>Premium</option></select></div></section>
-        <section className="game-grid">{filtered.map((game) => <GameCard key={game.id} game={game} onOpen={() => setSelected(game)} />)}</section>
+        <section className="game-grid">{filtered.length ? filtered.map((game) => <GameCard key={game.id} game={game} onOpen={() => setSelected(game)} />) : <div className="empty-state"><h3>{section === "Library" ? "No verified games yet." : section === "Updates" ? "Everything is up to date." : "No titles match these filters."}</h3><p>{section === "Library" ? "Open a catalog title to find and verify its installation." : "Try changing the search or filters."}</p></div>}</section>
       </>}
     </main>
     {selected && <GameModal game={selected} onClose={() => setSelected(null)} />}
@@ -102,6 +108,7 @@ function GameCard({ game, onOpen }: { game: Game; onOpen: () => void }) { return
 function GameModal({ game, onClose }: { game: Game; onClose: () => void }) {
   const [sources, setSources] = useState<GameSource[]>([]);
   const [candidates, setCandidates] = useState<NativeCandidate[]>([]);
+  const [candidateToReview, setCandidateToReview] = useState<NativeCandidate | null>(null);
   const [manualPath, setManualPath] = useState("");
   const [verified, setVerified] = useState<{ path: string; version: string; fingerprint?: string; executable?: string; installationId?: string } | null>(null);
   const [translationSelection, setTranslationSelection] = useState<{ release: { id: string; translation_version: string } | null; reason: string } | null>(null);
@@ -124,11 +131,13 @@ function GameModal({ game, onClose }: { game: Game; onClose: () => void }) {
         .map((installation) => installation.path),
     );
     setCandidates(found);
+    setCandidateToReview(null);
     setStatus(found.length ? "Review the detected folder before using it." : "No verified candidate found. Enter the game folder below.");
   };
 
   const verify = async (path: string, expectedVersion?: string) => {
     if (!path.trim()) return;
+    setCandidateToReview(null);
     setStatus("Verifying engine, version and fingerprint…");
     try {
       const result = await verifyGameFolder(path.trim(), expectedVersion, game.identityRules);
@@ -141,7 +150,7 @@ function GameModal({ game, onClose }: { game: Game; onClose: () => void }) {
       let installationId: string | undefined;
       if (executable && result.fingerprint) {
         try {
-          installationId = (await registerInstallation({ gameId: game.id, path: result.path, executablePath: executable, version: result.detected_version, fingerprint: result.fingerprint })).id;
+            installationId = (await registerInstallation({ gameId: game.id, path: result.path, executablePath: executable, version: result.detected_version, fingerprint: result.fingerprint, identityRules: game.identityRules })).id;
         } catch {
           setStatus("Verified locally; installation registration will retry at launch.");
         }
@@ -203,7 +212,7 @@ function GameModal({ game, onClose }: { game: Game; onClose: () => void }) {
     }
   };
 
-  return <div className="modal-backdrop" onClick={onClose}><section className="modal" onClick={(event) => event.stopPropagation()}><button className="modal-close" onClick={onClose}><X size={18} /></button><div className="modal-cover" style={{ background: `linear-gradient(135deg, ${game.color}, #17222c)` }}><span>{game.mark}</span></div><div className="modal-content"><div className="card-kicker"><span>{game.genre}</span><i /><span className={`tier-text ${tierClass(game.tier)}`}>{game.tier} access</span></div><h2>{game.title}</h2><p>{game.subtitle}</p><div className="install-note"><ShieldCheck size={18} /><span><b>Game files stay yours</b><small>LumaTL adds translation at launch and never downloads the original game.</small></span></div><div className="modal-section"><b>Game installation</b><small>We check known platform/default folders only. The detected game version automatically determines the translation; there is no translation picker.{game.installedVersions.length ? ` Registered versions: ${game.installedVersions.join(", ")}.` : ""}</small><button className="button secondary full" onClick={scan}><Search size={15} />Find and verify folder</button>{candidates.map((candidate) => <button className="candidate-row" key={candidate.path} onClick={() => void verify(candidate.path, candidate.detected_version ?? undefined)}><span><b>{candidate.label}</b><small>{candidate.path} · version {candidate.detected_version ?? "unknown"}</small></span><span>Review</span></button>)}<div className="manual-path"><input value={manualPath} onChange={(event) => setManualPath(event.target.value)} placeholder="Or paste the game folder path" /><button className="button secondary" onClick={() => void verify(manualPath)}>Verify</button></div>{verified && <div className="verified-row"><ShieldCheck size={14} />Verified · game version {verified.version} · {translationSelection?.release ? `translation ${translationSelection.release.translation_version} selected automatically` : "translation unavailable for this exact version"}</div>}</div><div className="source-list"><div className="source-heading"><b>Game sources</b><small>Official links added by the title team</small></div>{sources.length ? sources.map((source) => <a href={source.url} target="_blank" rel="noreferrer" key={source.id}>{source.display_name}<span>↗</span></a>) : <small>No approved sources yet.</small>}</div>{status && <p className="modal-status">{status}</p>}{reporting ? <div className="report-box"><input value={reportTitle} onChange={(event) => setReportTitle(event.target.value)} placeholder="What is wrong?" /><textarea value={reportDescription} onChange={(event) => setReportDescription(event.target.value)} placeholder="Describe the missing or incorrect translation" /><label><input type="checkbox" checked={diagnosticConsent} onChange={(event) => setDiagnosticConsent(event.target.checked)} />Allow diagnostic details to be attached</label><div><button className="button secondary" onClick={() => setReporting(false)}>Cancel</button><button className="button primary" onClick={() => void report()}>Send report</button></div></div> : <button className="text-button" onClick={() => setReporting(true)}>Report a missing translation</button>}<button className="button primary full" onClick={() => void launch()}><Download size={16} />{verified && translationSelection?.release ? "Launch with translation" : "Verify game and translation availability"}</button></div></section></div>;
+  return <div className="modal-backdrop" onClick={onClose}><section className="modal" onClick={(event) => event.stopPropagation()}><button className="modal-close" onClick={onClose}><X size={18} /></button><div className="modal-cover" style={{ background: `linear-gradient(135deg, ${game.color}, #17222c)` }}><span>{game.mark}</span></div><div className="modal-content"><div className="card-kicker"><span>{game.genre}</span><i /><span className={`tier-text ${tierClass(game.tier)}`}>{game.tier} access</span></div><h2>{game.title}</h2><p>{game.subtitle}</p><div className="install-note"><ShieldCheck size={18} /><span><b>Game files stay yours</b><small>LumaTL adds translation at launch and never downloads the original game.</small></span></div><div className="modal-section"><b>Game installation</b><small>We check known platform/default folders only. The detected game version automatically determines the translation; there is no translation picker.{game.installedVersions.length ? ` Registered versions: ${game.installedVersions.join(", ")}.` : ""}</small><button className="button secondary full" onClick={scan}><Search size={15} />Find game folder</button>{candidates.map((candidate) => <button className="candidate-row" key={candidate.path} onClick={() => setCandidateToReview(candidate)}><span><b>{candidate.label}</b><small>{candidate.path} · version {candidate.detected_version ?? "unknown"}</small></span><span>Review</span></button>)}{candidateToReview && <div className="candidate-review"><p><b>We found this folder</b><small>{candidateToReview.path}</small><small>Detected version: {candidateToReview.detected_version ?? "unknown"} · confidence: {candidateToReview.confidence}</small></p><div><button className="button secondary" onClick={() => setCandidateToReview(null)}>Choose another</button><button className="button primary" onClick={() => void verify(candidateToReview.path, candidateToReview.detected_version ?? undefined)}>Use this folder</button></div></div>}<div className="manual-path"><input value={manualPath} onChange={(event) => setManualPath(event.target.value)} placeholder="Or paste the game folder path" /><button className="button secondary" onClick={() => void verify(manualPath)}>Verify</button></div>{verified && <div className="verified-row"><ShieldCheck size={14} />Verified · game version {verified.version} · {translationSelection?.release ? `translation ${translationSelection.release.translation_version} selected automatically` : "translation unavailable for this exact version"}</div>}</div><div className="source-list"><div className="source-heading"><b>Game sources</b><small>Official links added by the title team</small></div>{sources.length ? sources.map((source) => <a href={source.url} target="_blank" rel="noreferrer" key={source.id}>{source.display_name}<span>↗</span></a>) : <small>No approved sources yet.</small>}</div>{status && <p className="modal-status">{status}</p>}{reporting ? <div className="report-box"><input value={reportTitle} onChange={(event) => setReportTitle(event.target.value)} placeholder="What is wrong?" /><textarea value={reportDescription} onChange={(event) => setReportDescription(event.target.value)} placeholder="Describe the missing or incorrect translation" /><label><input type="checkbox" checked={diagnosticConsent} onChange={(event) => setDiagnosticConsent(event.target.checked)} />Allow diagnostic details to be attached</label><div><button className="button secondary" onClick={() => setReporting(false)}>Cancel</button><button className="button primary" onClick={() => void report()}>Send report</button></div></div> : <button className="text-button" onClick={() => setReporting(true)}>Report a missing translation</button>}<button className="button primary full" onClick={() => void launch()}><Download size={16} />{verified && translationSelection?.release ? "Launch with translation" : "Verify game and translation availability"}</button></div></section></div>;
 }
 
 function ChatView() {

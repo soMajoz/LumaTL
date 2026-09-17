@@ -414,6 +414,59 @@ fn verify_game_folder(
     )
 }
 
+#[derive(Serialize)]
+struct InstallationHandle {
+    id: String,
+}
+
+#[tauri::command]
+fn register_game_installation(
+    api_base_url: String,
+    access_token: String,
+    device_id: String,
+    game_id: String,
+    game_path: String,
+    executable: String,
+    expected_version: String,
+    expected_fingerprint: String,
+    expected_executable_names: Option<Vec<String>>,
+    required_relative_paths: Option<Vec<String>>,
+) -> Result<InstallationHandle, String> {
+    let (root, executable_path) =
+        canonicalize_launch_target(Path::new(&game_path), Path::new(&executable))?;
+    let executable_names = expected_executable_names.unwrap_or_default();
+    let required_paths = required_relative_paths.unwrap_or_default();
+    let verification = verify_game_folder_internal(
+        &root,
+        Some(&expected_version),
+        Some(&expected_fingerprint),
+        &executable_names,
+        &required_paths,
+    );
+    if !verification.accepted {
+        return Err(verification.reasons.join("; "));
+    }
+    let installation = provider::register_installation(
+        &api_base_url,
+        &access_token,
+        &game_id,
+        &device_id,
+        &root.to_string_lossy(),
+        &executable_path.to_string_lossy(),
+        verification
+            .detected_version
+            .as_deref()
+            .ok_or_else(|| "verified game version is missing".to_string())?,
+        verification
+            .fingerprint
+            .as_deref()
+            .ok_or_else(|| "verified game fingerprint is missing".to_string())?,
+    )?;
+    Ok(InstallationHandle {
+        id: installation.id,
+    })
+}
+
 #[tauri::command]
 fn device_fingerprint() -> String {
     let mut hasher = DefaultHasher::new();
@@ -521,12 +574,14 @@ fn launch_game_internal(
     let cleanup_bootstrap = bootstrap.clone();
     let cleanup_cache = bootstrap_cache.clone();
     let cleanup_provider = provider.clone();
+    let provider_session_token = session_token.clone();
     thread::spawn(move || {
         provider::post_launch_event(
             &api_base_url,
             &access_token,
             &launch_session_id,
             "game_started",
+            Some(&provider_session_token),
         );
         let mut missed_heartbeats = 0u8;
         let mut failed_lease = false;
@@ -540,6 +595,7 @@ fn launch_game_internal(
                         &access_token,
                         &launch_session_id,
                         "heartbeat",
+                        Some(&provider_session_token),
                     ) {
                         missed_heartbeats = 0;
                     } else {
@@ -551,6 +607,7 @@ fn launch_game_internal(
                                 &access_token,
                                 &launch_session_id,
                                 "failed",
+                                Some(&provider_session_token),
                             );
                             failed_lease = true;
                             break;
@@ -569,6 +626,7 @@ fn launch_game_internal(
                 &access_token,
                 &launch_session_id,
                 "game_exited",
+                Some(&provider_session_token),
             );
         }
     });
@@ -591,6 +649,18 @@ fn launch_translated_game(
     expected_executable_names: Option<Vec<String>>,
     required_relative_paths: Option<Vec<String>>,
 ) -> Result<GameLaunchHandle, String> {
+    let (verified_root, _) =
+        canonicalize_launch_target(Path::new(&game_path), Path::new(&executable))?;
+    let verification = verify_game_folder_internal(
+        &verified_root,
+        Some(&game_version),
+        fingerprint.as_deref(),
+        expected_executable_names.as_deref().unwrap_or_default(),
+        required_relative_paths.as_deref().unwrap_or_default(),
+    );
+    if !verification.accepted {
+        return Err(verification.reasons.join("; "));
+    }
     let grant = provider::fetch_provider_grant(&api_base_url, &access_token, &launch_session_id)?;
     let provider = match provider::start(
         grant.provider_session_token.clone(),
@@ -598,7 +668,13 @@ fn launch_translated_game(
     ) {
         Ok(provider) => provider,
         Err(error) => {
-            provider::post_launch_event(&api_base_url, &access_token, &launch_session_id, "failed");
+            provider::post_launch_event(
+                &api_base_url,
+                &access_token,
+                &launch_session_id,
+                "failed",
+                None,
+            );
             return Err(error);
         }
     };
@@ -607,6 +683,7 @@ fn launch_translated_game(
         &access_token,
         &launch_session_id,
         "provider_started",
+        Some(&grant.provider_session_token),
     );
     let provider_pipe_name = provider.pipe_name.clone();
     let provider_for_launch = provider.clone();
@@ -629,7 +706,13 @@ fn launch_translated_game(
             // The game never started, so the watcher cannot perform cleanup.
             // Stop the provider here to release the decrypted translation map.
             provider.stop();
-            provider::post_launch_event(&api_base_url, &access_token, &launch_session_id, "failed");
+            provider::post_launch_event(
+                &api_base_url,
+                &access_token,
+                &launch_session_id,
+                "failed",
+                None,
+            );
             Err(error)
         }
     }
@@ -644,6 +727,7 @@ pub fn run() {
             install_loader_update,
             discover_game_candidates,
             verify_game_folder,
+            register_game_installation,
             device_fingerprint,
             launch_translated_game
         ])

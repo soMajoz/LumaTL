@@ -1,6 +1,6 @@
 # LumaTL requirements matrix
 
-Applicable checkpoint date: 2026-09-16.
+Applicable checkpoint date: 2026-09-17.
 
 This matrix distinguishes repository evidence from checks that require external staging or a real Windows game process.
 

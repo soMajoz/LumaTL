@@ -192,7 +192,7 @@ Each game may have approved `GameSource` records:
 - verification status;
 - last checked timestamp.
 
-Publishers may propose sources. Admin approval is required before visibility. Sources point users to legitimate game, developer, publisher, or store pages; LumaTL does not host or distribute original game files through this feature.
+Translators and publishers may propose sources within their title scopes. Admin approval is required before visibility. Sources point users to legitimate game, developer, publisher, or store pages; LumaTL does not host or distribute original game files through this feature.
 
 ## 8. Bug reports and notifications
 

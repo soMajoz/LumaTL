@@ -23,10 +23,25 @@ describe("authenticated launch sessions", () => {
     expect(credentials.access_token).toEqual(expect.any(String));
     expect(credentials.device.id).toEqual(expect.any(String));
 
-    const installation = await app.inject({
+    const browserRegistration = await app.inject({
       method: "POST",
       url: "/games/game-aurora/installations",
       headers: { authorization: `Bearer ${credentials.access_token}` },
+      payload: {
+        device_id: credentials.device.id,
+        path: "C:\\Games\\Aurora",
+        executable_path: "C:\\Games\\Aurora\\Aurora.exe",
+        detected_version: "3",
+        fingerprint: "aurora-fingerprint",
+      },
+    });
+    expect(browserRegistration.statusCode).toBe(403);
+    expect(browserRegistration.json()).toEqual({ error: "native_verification_required" });
+
+    const installation = await app.inject({
+      method: "POST",
+      url: "/games/game-aurora/installations",
+      headers: { authorization: `Bearer ${credentials.access_token}`, "x-lumatl-native": "1" },
       payload: {
         device_id: credentials.device.id,
         path: "C:\\Games\\Aurora",
@@ -66,10 +81,18 @@ describe("authenticated launch sessions", () => {
     expect(launch.json().provider_session_token).toBeUndefined();
     expect(launch.json().session.provider_session_token).toBeUndefined();
 
-    const artifact = await app.inject({
+    const browserGrant = await app.inject({
       method: "POST",
       url: `/launch-sessions/${launch.json().session.id}/provider-grant`,
       headers: { authorization: `Bearer ${credentials.access_token}` },
+    });
+    expect(browserGrant.statusCode).toBe(403);
+    expect(browserGrant.json()).toEqual({ error: "native_provider_required" });
+
+    const artifact = await app.inject({
+      method: "POST",
+      url: `/launch-sessions/${launch.json().session.id}/provider-grant`,
+      headers: { authorization: `Bearer ${credentials.access_token}`, "x-lumatl-native": "1" },
     });
     expect(artifact.statusCode).toBe(200);
     expect(artifact.json()).toMatchObject({
@@ -81,10 +104,18 @@ describe("authenticated launch sessions", () => {
       },
     });
 
+    const providerHeartbeat = await app.inject({
+      method: "POST",
+      url: `/launch-sessions/${launch.json().session.id}/events`,
+      headers: { "x-lumatl-provider-token": artifact.json().provider_session_token },
+      payload: { stage: "heartbeat" },
+    });
+    expect(providerHeartbeat.statusCode).toBe(200);
+
     const replay = await app.inject({
       method: "POST",
       url: `/launch-sessions/${launch.json().session.id}/provider-grant`,
-      headers: { authorization: `Bearer ${credentials.access_token}` },
+      headers: { authorization: `Bearer ${credentials.access_token}`, "x-lumatl-native": "1" },
     });
     expect(replay.statusCode).toBe(409);
     expect(replay.json()).toEqual({ error: "provider_artifact_already_issued" });

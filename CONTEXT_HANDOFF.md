@@ -2,7 +2,7 @@
 
 ## Current checkpoint
 
-Date: 2026-09-16
+Date: 2026-09-17
 
 Repository: `git@github.com:soMajoz/LumaTL.git`
 
@@ -78,18 +78,23 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 
 ## Implemented desktop/runtime
 
-- Tauri React catalog UI with dynamic categories, filters, sources, bug report form, chat view, profile and settings.
+- Tauri React catalog UI with dynamic categories, multi-category filters, sources, bug report form, chat view, profile and settings.
 - Exact-version availability is shown after native game verification; no translation picker is shown.
+- Auto-discovered candidates require an explicit review/confirmation step before native verification and registration.
 - Native game discovery is bounded to previously confirmed installation paths, known/default roots, and Steam `libraryfolders.vdf` roots, with one-level inspection.
 - Manual folder paths pass through the same verification.
 - Native verification checks Ren'Py signals, exact version, fingerprint, title executable names and required marker files.
 - Registered installation is revalidated immediately before launch.
 - Windows Named Pipe provider with randomized pipe name and session-token authentication.
+- Provider-only launch events and heartbeat use the one-time provider-session token, so a 15-minute browser access-token expiry does not interrupt a valid 30-minute game lease.
+- Installation registration and launch revalidation are native-only; browser callers cannot submit arbitrary game paths or fingerprints.
+- Named Pipe transport uses byte-mode newline framing compatible with the Ren'Py bootstrap.
 - Temporary Ren'Py bootstrap is removed after game exit.
 - Provider heartbeat lease; repeated failed heartbeat kills the game process.
 - Provider stop signal wakes blocked pipe lifecycle and zeroizes translation map, keys, plaintext buffers, and session token.
 - Native runtime reports launcher version, adapter id, and adapter version.
 - Server rejects incompatible launcher/adapter versions.
+- Native provider HTTP calls fail closed to HTTPS in release builds, allow only loopback HTTP in debug, and reject path/header injection.
 - Native signed launcher update flow verifies embedded RSA public key, manifest signature, HTTPS, version/minimum version, installer extension, 512 MiB maximum, and SHA-256 before starting MSI/EXE.
 - Release Tauri builds fail if `LUMATL_LOADER_UPDATE_PUBLIC_KEY_PEM` is missing.
 
@@ -105,6 +110,7 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 - Partner creation, role management, role-specific title scope management.
 - Title identity-rule editor.
 - Super-admin archive purge action.
+- Full dynamic catalog scope controls render every loaded title instead of truncating to the first three.
 
 ## API surface
 
@@ -170,14 +176,14 @@ POST /chat/threads/:id/messages
 
 Latest local verification:
 
-- `pnpm test`: 32 test files, 115 tests passed.
-- Current post-checkpoint target after package publishing, scoped staff workspace, adapter negotiation, fingerprint unification, upload hardening, staging/runtime packaging, purge/role-revoke hardening, and catalog hydration fix: 32 test files, 115 tests passed.
+- `pnpm test`: 33 test files, 121 tests passed.
+- Current post-checkpoint target includes strict API/shared input validation, exact-installation launch enforcement, translator source proposals, multi-category catalog hydration, explicit launcher candidate confirmation, provider URL/path hardening, and staging smoke installation registration.
 - `pnpm typecheck`: passed.
 - `pnpm build`: API, admin panel, website, desktop, package-builder, and Ren'Py inspector passed.
 - `cargo fmt --manifest-path apps/desktop-loader/src-tauri/Cargo.toml -- --check`: passed.
 - `cargo test --manifest-path apps/desktop-loader/src-tauri/Cargo.toml`: passed.
 - `cargo check --manifest-path apps/desktop-loader/src-tauri/Cargo.toml`: passed.
-- Native launcher tests: 5 passed, including known-installation and Steam-root discovery.
+- Native launcher tests: 9 passed, including known-installation and Steam-root discovery plus provider URL/path validation.
 - `git diff --check`: passed at the last clean checkpoint.
 
 The repository has a Windows CI workflow at `.github/workflows/quality.yml`.
@@ -223,8 +229,8 @@ The requirement evidence matrix is in `docs/operations/requirements-matrix.md`.
 
 1. Verify this handoff against current git state and run full quality gates.
 2. Run the staging smoke harness against real PostgreSQL/S3/KMS.
-3. Continue hardening admin/publisher release data management and artifact upload progress.
-4. Complete Windows-specific E2E process QA and deployment packaging.
+3. Run the staging smoke harness against real PostgreSQL/S3/KMS once Docker/staging access is available.
+4. Complete Windows-specific E2E process QA, Authenticode signing, and deployment packaging.
 5. Update this file whenever the authoritative implementation or verification count changes.
 
 ## Continuation prompt

@@ -36,7 +36,7 @@ export async function loadCatalogStore(client: CatalogRepositoryClient, store: C
   for (const row of gameRows.rows) {
     const id = String(row.id);
     const existing = store.games.get(id);
-    const game: GameSummary = {
+    const game: GameSummary = existing ?? {
       id,
       title: String(row.title),
       slug: String(row.slug),

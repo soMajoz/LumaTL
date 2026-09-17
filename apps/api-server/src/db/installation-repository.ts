@@ -4,17 +4,19 @@ export type InstallationRepositoryClient = {
   query(text: string, values?: readonly unknown[]): Promise<{ rows: readonly Record<string, unknown>[] }>;
 };
 
-export async function upsertInstallation(client: InstallationRepositoryClient, installation: GameInstallation): Promise<void> {
-  await client.query(
+export async function upsertInstallation(client: InstallationRepositoryClient, installation: GameInstallation): Promise<string> {
+  const result = await client.query(
     `INSERT INTO game_installations
       (id, user_id, device_id, game_id, path, executable_path, detected_version, fingerprint, status, last_verified_at, created_at, updated_at)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
      ON CONFLICT (user_id, device_id, game_id, path) DO UPDATE
        SET executable_path = EXCLUDED.executable_path, detected_version = EXCLUDED.detected_version,
            fingerprint = EXCLUDED.fingerprint, status = EXCLUDED.status,
-           last_verified_at = EXCLUDED.last_verified_at, updated_at = EXCLUDED.updated_at`,
+           last_verified_at = EXCLUDED.last_verified_at, updated_at = EXCLUDED.updated_at
+     RETURNING id`,
     [installation.id, installation.user_id, installation.device_id, installation.game_id, installation.path, installation.executable_path, installation.detected_version, installation.fingerprint, installation.status, installation.last_verified_at, installation.created_at, installation.updated_at],
   );
+  return String(result.rows[0]?.id ?? installation.id);
 }
 
 export async function loadInstallations(client: InstallationRepositoryClient, userId: string, deviceId: string): Promise<GameInstallation[]> {

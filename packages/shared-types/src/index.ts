@@ -490,16 +490,29 @@ export type GameIdentityRules = {
 
 export function validateGameIdentityRules(rules: GameIdentityRules | undefined): string[] {
   const errors: string[] = [];
-  const executableNames = rules?.executable_names ?? [];
-  const requiredFiles = rules?.required_files ?? [];
+  const candidate = rules !== null && typeof rules === "object" && !Array.isArray(rules)
+    ? rules as Record<string, unknown>
+    : {};
+  const executableNames = Array.isArray(candidate.executable_names) ? candidate.executable_names : [];
+  const requiredFiles = Array.isArray(candidate.required_files) ? candidate.required_files : [];
+  if (candidate.executable_names !== undefined && !Array.isArray(candidate.executable_names)) {
+    errors.push("executable_names must be an array");
+  }
+  if (candidate.required_files !== undefined && !Array.isArray(candidate.required_files)) {
+    errors.push("required_files must be an array");
+  }
   if (executableNames.length === 0) errors.push("at least one expected executable is required");
   if (requiredFiles.length === 0) errors.push("at least one required identity file is required");
   for (const name of executableNames) {
-    if (!name.trim() || /[\\/:\0]/.test(name) || !/\.exe$/i.test(name)) {
+    if (typeof name !== "string" || !name.trim() || /[\\/:\0]/.test(name) || !/\.exe$/i.test(name)) {
       errors.push(`invalid executable identity name: ${name}`);
     }
   }
   for (const value of requiredFiles) {
+    if (typeof value !== "string") {
+      errors.push(`invalid required identity path: ${value}`);
+      continue;
+    }
     const normalized = value.replaceAll("\\", "/");
     if (
       !normalized.trim()
@@ -629,16 +642,44 @@ export function isValidPackagePath(path: string): boolean {
 
 export function validateManifest(manifest: TranslationPackageManifest): string[] {
   const errors: string[] = [];
-  if (!manifest.package_id || !manifest.game_id) errors.push("package_id and game_id are required");
-  if (manifest.engine !== "renpy") errors.push("unsupported engine");
-  if (!manifest.signature) errors.push("signature is required");
-  if (!subscriptionTiers.includes(manifest.tier)) errors.push("invalid subscription tier");
-  if (manifest.install_strategy !== "renpy_memory_provider") errors.push("unsupported install strategy");
-  if (!manifest.required_game_version) errors.push("required game version is required");
-  for (const file of manifest.files ?? []) {
-    if (!isValidPackagePath(file.path)) errors.push(`invalid file path: ${file.path}`);
+  const candidate = manifest !== null && typeof manifest === "object" && !Array.isArray(manifest)
+    ? manifest as unknown as Record<string, unknown>
+    : null;
+  if (!candidate) return ["manifest must be an object"];
+  if (typeof candidate.package_id !== "string" || !candidate.package_id.trim() || candidate.package_id.length > 256) errors.push("package_id is required");
+  if (typeof candidate.game_id !== "string" || !candidate.game_id.trim() || candidate.game_id.length > 160) errors.push("game_id is required");
+  if (candidate.engine !== "renpy") errors.push("unsupported engine");
+  if (typeof candidate.signature !== "string" || !candidate.signature.trim()) errors.push("signature is required");
+  if (!subscriptionTiers.includes(candidate.tier as SubscriptionTier)) errors.push("invalid subscription tier");
+  if (candidate.install_strategy !== "renpy_memory_provider") errors.push("unsupported install strategy");
+  if (typeof candidate.required_game_version !== "string" || !candidate.required_game_version.trim() || candidate.required_game_version.length > 128) errors.push("required game version is required");
+  if (typeof candidate.language !== "string" || !candidate.language.trim() || candidate.language.length > 32) errors.push("language is required");
+  if (typeof candidate.package_version !== "string" || !candidate.package_version.trim() || candidate.package_version.length > 128) errors.push("package version is required");
+  if (!Array.isArray(candidate.files)) {
+    errors.push("files must be an array");
+  } else {
+    for (const file of candidate.files) {
+      if (!file || typeof file !== "object" || Array.isArray(file)) {
+        errors.push("invalid translation file entry");
+        continue;
+      }
+      const item = file as Record<string, unknown>;
+      if (typeof item.path !== "string" || !isValidPackagePath(item.path)) errors.push(`invalid file path: ${String(item.path)}`);
+      if (typeof item.sha256 !== "string" || !item.sha256.trim()) errors.push("invalid translation file hash");
+      if (typeof item.size !== "number" || !Number.isInteger(item.size) || item.size < 0) errors.push("invalid translation file size");
+    }
   }
-  if (!manifest.payload?.ciphertext_sha256) errors.push("encrypted payload hash is required");
+  const payload = candidate.payload;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    errors.push("encrypted payload is required");
+  } else {
+    const payloadRecord = payload as Record<string, unknown>;
+    if (payloadRecord.algorithm !== "aes-256-gcm") errors.push("unsupported payload encryption");
+    if (typeof payloadRecord.nonce !== "string" || !payloadRecord.nonce) errors.push("payload nonce is required");
+    if (typeof payloadRecord.auth_tag !== "string" || !payloadRecord.auth_tag) errors.push("payload auth tag is required");
+    if (typeof payloadRecord.ciphertext_sha256 !== "string" || !payloadRecord.ciphertext_sha256.trim()) errors.push("encrypted payload hash is required");
+    if (typeof payloadRecord.size !== "number" || !Number.isInteger(payloadRecord.size) || payloadRecord.size < 0) errors.push("invalid encrypted payload size");
+  }
   return errors;
 }
 

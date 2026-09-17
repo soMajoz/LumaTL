@@ -65,6 +65,59 @@ describe("catalog repository transactions", () => {
     expect(queries).toEqual(expect.arrayContaining([expect.stringContaining("INSERT INTO game_categories")]));
   });
 
+  it("preserves every category when one game has multiple persisted category rows", async () => {
+    const store = createCatalogStore();
+    const client: CatalogRepositoryClient = {
+      async query(text) {
+        if (text.includes("FROM games")) {
+          return {
+            rows: [
+              {
+                id: "game-multi-category",
+                title: "Multi Category",
+                slug: "multi-category",
+                engine: "renpy",
+                adapter_id: "renpy-memory-provider",
+                identity_rules: {},
+                status: "published",
+                cover_url: "",
+                subscription_tier: "free",
+                translation_version: "1.0.0",
+                category_id: "category-drama",
+                category_name: "Drama",
+              },
+              {
+                id: "game-multi-category",
+                title: "Multi Category",
+                slug: "multi-category",
+                engine: "renpy",
+                adapter_id: "renpy-memory-provider",
+                identity_rules: {},
+                status: "published",
+                cover_url: "",
+                subscription_tier: "free",
+                translation_version: "1.0.0",
+                category_id: "category-mystery",
+                category_name: "Mystery",
+              },
+            ],
+          };
+        }
+        return {
+          rows: [
+            { id: "category-drama", slug: "drama", name: "Drama", sort_order: 10, active: true },
+            { id: "category-mystery", slug: "mystery", name: "Mystery", sort_order: 20, active: true },
+          ],
+        };
+      },
+    };
+
+    await loadCatalogStore(client, store);
+
+    expect(store.games.get("game-multi-category")?.genres).toEqual(["Drama", "Mystery"]);
+    expect(store.gameCategories.get("game-multi-category")).toEqual(["category-drama", "category-mystery"]);
+  });
+
   it("rolls back when a category link fails", async () => {
     const queries: string[] = [];
     const client: CatalogRepositoryClient = {

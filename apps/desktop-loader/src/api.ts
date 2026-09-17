@@ -193,15 +193,22 @@ export async function loadTranslationSelection(gameId: string, gameVersion: stri
   });
 }
 
-export async function registerInstallation(input: { gameId: string; path: string; executablePath: string; version: string; fingerprint: string }): Promise<{ id: string }> {
+export async function registerInstallation(input: { gameId: string; path: string; executablePath: string; version: string; fingerprint: string; identityRules?: GameIdentityRules }): Promise<{ id: string }> {
   const token = localStorage.getItem("lumatl.access_token");
   const deviceId = localStorage.getItem("lumatl.device_id");
   if (!token || !deviceId) throw new Error("authentication_required");
-  return (await request<{ installation: { id: string } }>(`/games/${encodeURIComponent(input.gameId)}/installations`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${token}` },
-    body: JSON.stringify({ device_id: deviceId, path: input.path, executable_path: input.executablePath, detected_version: input.version, fingerprint: input.fingerprint }),
-  })).installation;
+  return invoke<{ id: string }>("register_game_installation", {
+    apiBaseUrl: apiBase,
+    accessToken: token,
+    deviceId,
+    gameId: input.gameId,
+    gamePath: input.path,
+    executable: input.executablePath,
+    expectedVersion: input.version,
+    expectedFingerprint: input.fingerprint,
+    expectedExecutableNames: input.identityRules?.executable_names,
+    requiredRelativePaths: input.identityRules?.required_files,
+  });
 }
 
 export async function loadInstallations(): Promise<Array<{ id: string; game_id: string; path: string; executable_path: string; detected_version: string; fingerprint: string; status: string }>> {

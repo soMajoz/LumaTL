@@ -41,6 +41,20 @@ describe("catalog, sources, reports, and chat API", () => {
     expect(premiumCatalog.json().games).toEqual(expect.arrayContaining([expect.objectContaining({ id: "game-velvet" })]));
   });
 
+  it("does not expose a title detail above the signed-in account tier", async () => {
+    const publicDetail = await app.inject({ method: "GET", url: "/games/game-velvet" });
+    expect(publicDetail.statusCode).toBe(404);
+
+    const premium = await login("admin@lumatl.local", "admin-password", "detail-premium-device");
+    const premiumDetail = await app.inject({
+      method: "GET",
+      url: "/games/game-velvet",
+      headers: { authorization: `Bearer ${premium.access_token}` },
+    });
+    expect(premiumDetail.statusCode).toBe(200);
+    expect(premiumDetail.json().game).toMatchObject({ id: "game-velvet" });
+  });
+
   it("keeps publisher source proposals pending until an admin approves them", async () => {
     const publisher = await login("publisher@lumatl.local", "publisher-password", "publisher-source-device");
     const proposed = await app.inject({
@@ -64,6 +78,18 @@ describe("catalog, sources, reports, and chat API", () => {
     });
     expect(approved.statusCode).toBe(200);
     expect(approved.json().source.status).toBe("approved");
+  });
+
+  it("allows a title-scoped translator to propose a source for admin approval", async () => {
+    const translator = await login("translator@lumatl.local", "translator-password", "translator-source-device");
+    const proposed = await app.inject({
+      method: "POST",
+      url: "/games/game-aurora/sources",
+      headers: { authorization: `Bearer ${translator.access_token}` },
+      payload: { type: "project", display_name: "Translation project", url: "https://translator.example/aurora" },
+    });
+    expect(proposed.statusCode).toBe(201);
+    expect(proposed.json().source).toMatchObject({ display_name: "Translation project", status: "pending" });
   });
 
   it("lets admins add a category and publish a catalog entry without a launcher update", async () => {

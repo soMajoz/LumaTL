@@ -159,7 +159,7 @@ describe("release workflow API", () => {
     const artifactAfterPurge = await app.inject({
       method: "POST",
       url: `/launch-sessions/${"missing-after-purge"}/provider-grant`,
-      headers: { authorization: `Bearer ${publisher.access_token}` },
+      headers: { authorization: `Bearer ${publisher.access_token}`, "x-lumatl-native": "1" },
     });
     expect(artifactAfterPurge.statusCode).toBe(404);
 

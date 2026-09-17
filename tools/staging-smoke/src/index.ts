@@ -60,20 +60,39 @@ try {
   }), 200, "catalog");
   if (!(catalog.games instanceof Array)) throw new Error("catalog response did not contain games");
 
-  const selection = assertStatus(await request<JsonObject>(`/games/${encodeURIComponent(required("LUMATL_STAGING_GAME_ID", gameId))}/translation?version=${encodeURIComponent(required("LUMATL_STAGING_GAME_VERSION", gameVersion))}`, {
+  const stagingGameId = required("LUMATL_STAGING_GAME_ID", gameId);
+  const stagingGameVersion = required("LUMATL_STAGING_GAME_VERSION", gameVersion);
+  const selection = assertStatus(await request<JsonObject>(`/games/${encodeURIComponent(stagingGameId)}/translation?version=${encodeURIComponent(stagingGameVersion)}`, {
     headers: { authorization: `Bearer ${accessToken}` },
   }), 200, "exact-version selection");
   const selected = (selection.selection as JsonObject | undefined)?.release as JsonObject | null | undefined;
   if (!selected) throw new Error(`exact-version selection returned no release: ${JSON.stringify(selection.selection)}`);
   if (expectedReleaseId && selected.id !== expectedReleaseId) throw new Error(`expected release ${expectedReleaseId}, received ${String(selected.id)}`);
 
+  const stagingFingerprint = `staging-fingerprint-${deviceFingerprint}`;
+  const installationResponse = assertStatus(await request<JsonObject>(`/games/${encodeURIComponent(stagingGameId)}/installations`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${accessToken}`, "x-lumatl-native": "1" },
+    body: JSON.stringify({
+      device_id: device.id,
+      path: "C:\\LumaTL\\staging-fixture",
+      executable_path: "C:\\LumaTL\\staging-fixture\\game.exe",
+      detected_version: stagingGameVersion,
+      fingerprint: stagingFingerprint,
+    }),
+  }), 201, "installation registration");
+  const installation = installationResponse.installation as JsonObject | undefined;
+  if (!installation?.id) throw new Error("installation registration did not return an id");
+
   const launch = assertStatus(await request<JsonObject>("/launch-sessions", {
     method: "POST",
     headers: { authorization: `Bearer ${accessToken}` },
     body: JSON.stringify({
-      game_id: gameId,
-      game_version: gameVersion,
+      game_id: stagingGameId,
+      game_version: stagingGameVersion,
+      fingerprint: stagingFingerprint,
       device_id: device.id,
+      installation_id: installation.id,
       launcher_version: "0.1.0",
       adapter_id: "renpy-memory-provider",
       adapter_version: "1.0.0",
@@ -84,13 +103,13 @@ try {
 
   const grant = assertStatus(await request<JsonObject>(`/launch-sessions/${encodeURIComponent(String(session.id))}/provider-grant`, {
     method: "POST",
-    headers: { authorization: `Bearer ${accessToken}` },
+    headers: { authorization: `Bearer ${accessToken}`, "x-lumatl-native": "1" },
   }), 200, "provider grant");
   if (!grant.provider_session_token || !grant.provider_artifact) throw new Error("provider grant did not contain an ephemeral token and artifact");
 
   const replay = await request<JsonObject>(`/launch-sessions/${encodeURIComponent(String(session.id))}/provider-grant`, {
     method: "POST",
-    headers: { authorization: `Bearer ${accessToken}` },
+    headers: { authorization: `Bearer ${accessToken}`, "x-lumatl-native": "1" },
   });
   assertStatus(replay, 409, "provider grant replay");
 
@@ -102,8 +121,8 @@ try {
 
   console.log(JSON.stringify({
     ok: true,
-    game_id: gameId,
-    game_version: gameVersion,
+    game_id: stagingGameId,
+    game_version: stagingGameVersion,
     release_id: selected.id,
     launch_session_id: session.id,
     replay_rejected: true,
