@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { S3ArtifactRepository, type S3ArtifactClient } from "../apps/api-server/src/s3-artifact-repository";
 
@@ -45,7 +45,13 @@ describe("S3 envelope key rotation", () => {
       tier: "vip" as const,
       install_strategy: "renpy_memory_provider" as const,
       files: [],
-      payload: { algorithm: "aes-256-gcm" as const, nonce: "n", auth_tag: "a", ciphertext_sha256: "h", size: 0 },
+      payload: {
+        algorithm: "aes-256-gcm" as const,
+        nonce: "n",
+        auth_tag: "a",
+        ciphertext_sha256: createHash("sha256").update("ciphertext").digest("hex"),
+        size: Buffer.byteLength("ciphertext"),
+      },
       signature: "sig",
     };
     const ciphertext = Buffer.from("ciphertext");

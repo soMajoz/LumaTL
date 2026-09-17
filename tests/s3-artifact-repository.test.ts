@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { wrapDataKey } from "../tools/package-builder/src/index";
 import { S3ArtifactRepository, type S3ArtifactClient } from "../apps/api-server/src/s3-artifact-repository";
@@ -36,7 +36,13 @@ describe("S3 artifact repository", () => {
         tier: "vip",
         install_strategy: "renpy_memory_provider",
         files: [],
-        payload: { algorithm: "aes-256-gcm", nonce: "n", auth_tag: "a", ciphertext_sha256: "h", size: 0 },
+        payload: {
+          algorithm: "aes-256-gcm",
+          nonce: "n",
+          auth_tag: "a",
+          ciphertext_sha256: createHash("sha256").update("ciphertext").digest("hex"),
+          size: Buffer.byteLength("ciphertext"),
+        },
         signature: "sig",
       },
       ciphertext: Buffer.from("ciphertext"),
@@ -96,5 +102,51 @@ describe("S3 artifact repository", () => {
       masterKey: randomBytes(32),
     });
     await expect(repository.get("package-1")).rejects.toThrow("package identity mismatch");
+  });
+
+  it("rejects ciphertext whose size or digest does not match the manifest before unwrapping the key", async () => {
+    let kmsDecryptCalled = false;
+    const client: S3ArtifactClient = {
+      async send(command) {
+        const input = (command as { input: { Key?: string; CiphertextBlob?: unknown } }).input;
+        if (input.CiphertextBlob) {
+          kmsDecryptCalled = true;
+          throw new Error("KMS decrypt must not run for corrupt ciphertext");
+        }
+        return {
+          Body: {
+            transformToString: async () => JSON.stringify({
+              package_id: "package-1",
+              manifest: {
+                package_id: "package-1",
+                payload: {
+                  algorithm: "aes-256-gcm",
+                  nonce: "n",
+                  auth_tag: "a",
+                  ciphertext_sha256: "00".repeat(32),
+                  size: 999,
+                },
+              },
+              ciphertext_base64: Buffer.from("ciphertext").toString("base64url"),
+              key_envelope: {
+                algorithm: "aes-256-gcm",
+                nonce: "bm9uY2U",
+                auth_tag: "YXV0aC10YWc",
+                ciphertext_base64: "a2V5",
+              },
+            }),
+          },
+        };
+      },
+    };
+    const repository = new S3ArtifactRepository({
+      client,
+      bucket: "lumatl-test",
+      prefix: "artifacts",
+      masterKey: randomBytes(32),
+    });
+
+    await expect(repository.get("package-1")).rejects.toThrow("artifact ciphertext size mismatch");
+    expect(kmsDecryptCalled).toBe(false);
   });
 });

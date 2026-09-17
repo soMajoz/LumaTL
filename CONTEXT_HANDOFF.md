@@ -102,6 +102,7 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 - Provider grants use a claim-first lifecycle with exact-claim rollback, stale pre-token claim recovery, and token persistence guarded by the same claim timestamp.
 - Server temporary plaintext/DEK buffers are zeroized after re-encryption.
 - File artifact writes use temporary `.part` files and atomic rename.
+- File/S3 artifact repositories now verify canonical ciphertext encoding, manifest size, and ciphertext SHA-256 before unwrapping any persisted data key; corrupt S3 objects are rejected before KMS decrypt.
 
 ## Implemented desktop/runtime
 
@@ -222,7 +223,7 @@ POST /chat/threads/:id/messages
 
 Latest local verification:
 
-- `pnpm test`: 34 test files, 167 tests passed.
+- `pnpm test`: 34 test files, 168 tests passed.
 - Current post-checkpoint target includes strict API/shared input validation, exact-installation launch enforcement, translator source proposals, multi-category catalog hydration, explicit launcher candidate confirmation, provider URL/path hardening, and staging smoke installation registration.
 - `pnpm typecheck`: passed.
 - `pnpm build`: API, admin panel, website, desktop, package-builder, and Ren'Py inspector passed.
@@ -238,7 +239,7 @@ Latest local verification:
 - On September 17, 2026, the Tauri release packaging pipeline also produced Windows `.exe`, MSI, and NSIS bundles with a test-only environment value; production release builds still require the real public key, Authenticode signing, and clean-VM verification.
 - Launch-session close is now device-bound; cross-device close regression coverage passes alongside provider-token revocation coverage.
 - Launch-session provider grants do not persist an unissued token, recover only stale claims with no provider token, and roll back token/claim state atomically on a failed finalization.
-- Latest full workspace verification completed on September 17, 2026: 34 Vitest files/167 tests, typecheck, all workspace builds, `git diff --check`, Rust fmt/check, and 14 native Rust tests passed. Subsequent targeted artifact/auth/provider checks and the 14-test native Named Pipe suite also pass.
+- Latest full workspace verification completed on September 17, 2026: 34 Vitest files/168 tests, typecheck, all workspace builds, `git diff --check`, Rust fmt/check, and 14 native Rust tests passed. Subsequent targeted artifact/auth/provider checks and the 14-test native Named Pipe suite also pass.
 - Tauri release packaging was rerun after the latest native changes and again produced the Windows executable, MSI, and NSIS bundles using only a test-only public-key environment value.
 
 The repository has a Windows CI workflow at `.github/workflows/quality.yml`.

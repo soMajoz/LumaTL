@@ -2,7 +2,7 @@ import { DecryptCommand, EncryptCommand, KMSClient } from "@aws-sdk/client-kms";
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client, type PutObjectCommandInput } from "@aws-sdk/client-s3";
 import type { KmsKeyEnvelope, TranslationKeyEnvelope, TranslationPackageManifest } from "@lumatl/shared-types";
 import { unwrapDataKey, wrapDataKey } from "../../../tools/package-builder/src/index.js";
-import type { StoredTranslationArtifact, TranslationArtifactRepository } from "./translation-artifacts.js";
+import { assertCiphertextIntegrity, decodeBase64UrlStrict, type StoredTranslationArtifact, type TranslationArtifactRepository } from "./translation-artifacts.js";
 
 export type S3ArtifactClient = {
   send(command: unknown): Promise<unknown>;
@@ -73,11 +73,20 @@ export class S3ArtifactRepository implements TranslationArtifactRepository {
   }
 
   async get(packageId: string): Promise<StoredTranslationArtifact | null> {
+    let ciphertext: Buffer | undefined;
+    let dataKey: Buffer | undefined;
+    let response: unknown;
     try {
-      const response = await this.options.client.send(new GetObjectCommand({
+      response = await this.options.client.send(new GetObjectCommand({
         Bucket: this.options.bucket,
         Key: this.objectKey(packageId),
       }));
+    } catch (error) {
+      const status = (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
+      if (status === 404 || (error as { name?: string }).name === "NoSuchKey") return null;
+      throw error;
+    }
+    try {
       const body = (response as { Body?: S3ObjectBody }).Body;
       if (!body?.transformToString) throw new Error("S3 artifact body is unavailable");
       const persisted = JSON.parse(await body.transformToString()) as PersistedS3Artifact;
@@ -85,20 +94,27 @@ export class S3ArtifactRepository implements TranslationArtifactRepository {
         throw new Error("S3 artifact package identity mismatch");
       }
       if (!persisted.key_envelope) throw new Error("artifact key envelope is missing");
+      const decodedCiphertext = decodeBase64UrlStrict(persisted.ciphertext_base64);
+      if (!decodedCiphertext) throw new Error("S3 artifact ciphertext encoding is invalid");
+      ciphertext = decodedCiphertext;
+      assertCiphertextIntegrity(persisted.manifest, decodedCiphertext);
+      dataKey = await this.unwrapKey(packageId, persisted.key_envelope);
       return {
         package_id: persisted.package_id,
         manifest: persisted.manifest,
-        ciphertext: Buffer.from(persisted.ciphertext_base64, "base64url"),
-        data_key: await this.unwrapKey(packageId, persisted.key_envelope),
+        ciphertext,
+        data_key: dataKey,
       };
     } catch (error) {
-      const status = (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
-      if (status === 404 || (error as { name?: string }).name === "NoSuchKey") return null;
+      ciphertext?.fill(0);
+      dataKey?.fill(0);
       throw error;
     }
   }
 
   async put(input: { package_id: string; manifest: TranslationPackageManifest; ciphertext: Buffer; data_key: Buffer }): Promise<void> {
+    assertCiphertextIntegrity(input.manifest, input.ciphertext);
+    if (input.data_key.length !== 32) throw new Error("artifact data key must be 32 bytes");
     const persisted: PersistedS3Artifact = {
       package_id: input.package_id,
       manifest: input.manifest,
@@ -140,6 +156,13 @@ export class S3ArtifactRepository implements TranslationArtifactRepository {
       throw new Error("S3 artifact package identity mismatch");
     }
     if (!persisted.key_envelope || persisted.key_envelope.algorithm !== "aws-kms") throw new Error("artifact does not use an AWS KMS envelope");
+    const ciphertext = decodeBase64UrlStrict(persisted.ciphertext_base64);
+    if (!ciphertext) throw new Error("S3 artifact ciphertext encoding is invalid");
+    try {
+      assertCiphertextIntegrity(persisted.manifest, ciphertext);
+    } finally {
+      ciphertext.fill(0);
+    }
     const dataKey = await this.unwrapKey(packageId, persisted.key_envelope);
     try {
       const encrypted = await this.options.kmsClient.send(new EncryptCommand({

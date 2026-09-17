@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { normalizeGameVersion, validateManifest, type EngineId, type ProviderArtifactGrant, type SubscriptionTier, type TranslationPackageManifest, type TranslationPayload } from "@lumatl/shared-types";
@@ -35,6 +36,20 @@ export function decodeBase64UrlStrict(value: string, maxBytes?: number): Buffer 
   return decoded;
 }
 
+export function assertCiphertextIntegrity(manifest: TranslationPackageManifest, ciphertext: Buffer): void {
+  if (manifest.payload?.algorithm !== "aes-256-gcm") {
+    throw new Error("artifact payload encryption is invalid");
+  }
+  if (manifest.payload.size !== ciphertext.length) {
+    throw new Error("artifact ciphertext size mismatch");
+  }
+  const expectedHash = manifest.payload.ciphertext_sha256;
+  const actualHash = createHash("sha256").update(ciphertext).digest("hex");
+  if (typeof expectedHash !== "string" || !/^[a-f0-9]{64}$/i.test(expectedHash) || actualHash !== expectedHash.toLowerCase()) {
+    throw new Error("artifact ciphertext hash mismatch");
+  }
+}
+
 type PersistedArtifact = {
   package_id: string;
   manifest: TranslationPackageManifest;
@@ -68,6 +83,8 @@ class FileArtifactRepository implements TranslationArtifactRepository {
   }
 
   async get(packageId: string): Promise<StoredTranslationArtifact | null> {
+    let ciphertext: Buffer | undefined;
+    let dataKey: Buffer | undefined;
     try {
       const persisted = JSON.parse(await readFile(this.path(packageId), "utf8")) as PersistedArtifact;
       if (persisted.package_id !== packageId || persisted.manifest?.package_id !== packageId) {
@@ -75,20 +92,28 @@ class FileArtifactRepository implements TranslationArtifactRepository {
       }
       if (!persisted.key_envelope) throw new Error("artifact key envelope is missing");
       if (persisted.key_envelope.algorithm !== "aes-256-gcm") throw new Error("aws-kms envelope requires the S3 repository");
-      const dataKey = unwrapDataKey(persisted.key_envelope, this.masterKey);
+      const decodedCiphertext = decodeBase64UrlStrict(persisted.ciphertext_base64);
+      if (!decodedCiphertext) throw new Error("file artifact ciphertext encoding is invalid");
+      ciphertext = decodedCiphertext;
+      assertCiphertextIntegrity(persisted.manifest, decodedCiphertext);
+      dataKey = unwrapDataKey(persisted.key_envelope, this.masterKey);
       return {
         package_id: persisted.package_id,
         manifest: persisted.manifest,
-        ciphertext: Buffer.from(persisted.ciphertext_base64, "base64url"),
+        ciphertext,
         data_key: dataKey,
       };
     } catch (error) {
+      ciphertext?.fill(0);
+      dataKey?.fill(0);
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;
     }
   }
 
   async put(input: { package_id: string; manifest: TranslationPackageManifest; ciphertext: Buffer; data_key: Buffer }): Promise<void> {
+    assertCiphertextIntegrity(input.manifest, input.ciphertext);
+    if (input.data_key.length !== 32) throw new Error("artifact data key must be 32 bytes");
     await mkdir(this.root, { recursive: true });
     const persisted: PersistedArtifact = {
       package_id: input.package_id,
