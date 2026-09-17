@@ -3,9 +3,9 @@
 import { Archive, BookOpen, Check, ChevronRight, CircleUserRound, FileCheck2, LayoutDashboard, Package, Plus, Search, Settings, Users, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
-type Release = { id: string; game_id: string; translation_version: string; tier: string; status: string; published_at: string | null; created_by: string };
+type Release = { id: string; game_id: string; translation_version: string; tier: string; status: string; published_at: string | null; created_by: string; compatibility?: { kind: string; game_version?: string; value?: string } };
 type ApprovalRequest = { id: string; release_id: string; game_id: string; kind: string; requested_by: string; status: string };
-type BugReport = { id: string; game_id: string; game_version: string; title: string; status: string; created_at: string };
+type BugReport = { id: string; game_id: string; game_version: string; title: string; status: string; created_at: string; resolution_release_id?: string };
 type Notification = { user_id: string; kind: string; game_id: string; report_id: string };
 type CatalogGame = { id: string; title: string; slug: string; engine?: string; identity_rules?: { executable_names?: string[]; required_files?: string[] } };
 type ReleaseArchive = { id: string; release_id: string; archived_by: string; archived_at: string; reason?: string };
@@ -13,6 +13,8 @@ type AdminUser = { roles: string[] };
 type PartnerScope = { game_id: string; role: "translator" | "publisher" | "reviewer" };
 type PartnerUser = { id: string; email: string; roles: string[]; assigned_game_ids: string[]; title_scopes: PartnerScope[]; subscription_tier: string; subscription_status: string };
 type GameSource = { id: string; game_id: string; type: string; display_name: string; url: string; description?: string; added_by: string; status: string; verified_at?: string };
+type BugReportStatus = "new" | "triaged" | "in_progress" | "needs_info" | "fixed" | "released" | "duplicate" | "wont_fix";
+const bugStatusOptions: BugReportStatus[] = ["new", "triaged", "in_progress", "needs_info", "fixed", "released", "duplicate", "wont_fix"];
 
 const apiBase = process.env.NEXT_PUBLIC_LUMATL_API_URL ?? "http://127.0.0.1:4317";
 
@@ -253,9 +255,33 @@ export default function Admin() {
       setError(reason instanceof Error ? reason.message : "Source status could not be changed.");
     }
   };
+  const changeBugStatus = async (report: BugReport, status: BugReportStatus) => {
+    if (!token || report.status === status) return;
+    const resolutionReleaseId = report.resolution_release_id ?? releases.find((release) => release.game_id === report.game_id && release.status === "published" && release.compatibility?.kind === "exact" && release.compatibility.game_version?.trim() === report.game_version.trim())?.id;
+    if (status === "released" && !resolutionReleaseId) {
+      setError("Select or publish an exact-version release before marking this report released.");
+      return;
+    }
+    try {
+      await request(`/admin/bug-reports/${encodeURIComponent(report.id)}/status`, token, {
+        method: "PATCH",
+        body: JSON.stringify({ status, resolution_release_id: resolutionReleaseId }),
+      });
+      await reload();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Bug report status could not be changed.");
+    }
+  };
 
   const pendingApprovals = useMemo(() => approvals.filter((approval) => approval.status === "pending"), [approvals]);
   const gameName = (gameId: string) => games.find((game) => game.id === gameId)?.title ?? gameId;
+  const notificationGroups = useMemo(() => {
+    const grouped = new Map<string, Notification[]>();
+    for (const notification of notifications) {
+      grouped.set(notification.game_id, [...(grouped.get(notification.game_id) ?? []), notification]);
+    }
+    return [...grouped.entries()];
+  }, [notifications]);
   const elevated = user.roles.includes("admin") || user.roles.includes("super_admin");
   if (!token) return <LoginView email={email} password={password} error={loginError} onEmail={setEmail} onPassword={setPassword} onSubmit={signIn} />;
 
@@ -304,8 +330,11 @@ export default function Admin() {
             {sources.length ? sources.map((source) => <div className="approval-row" key={source.id}><span><b>{source.display_name}</b><small>{gameName(source.game_id)} · {source.type.replaceAll("_", " ")} · {source.status} · by {source.added_by}</small><a className="source-url" href={source.url} target="_blank" rel="noreferrer">{source.url}</a></span><div>{source.status === "pending" && <span className="date">Awaiting review</span>}{elevated && source.status !== "approved" && <button className="approve-button" onClick={() => void changeSourceStatus(source, "approved")}><Check size={13} />Approve</button>}{elevated && source.status === "approved" && <button className="reject-button" onClick={() => void changeSourceStatus(source, "archived")}><Archive size={13} />Archive</button>}{elevated && source.status === "pending" && <button className="reject-button" onClick={() => void changeSourceStatus(source, "rejected")}><X size={13} />Reject</button>}</div></div>) : <p className="empty-state">No source proposals for visible titles.</p>}
           </section>
           <section className="approval-section"><div className="table-heading"><div><h3>Title operations</h3><span>Bug reports and routed translator notifications</span></div><Users size={18} /></div>
-            {bugReports.slice(0, 8).map((report) => <div className="approval-row" key={report.id}><span><b>{report.title}</b><small>{gameName(report.game_id)} · game version {report.game_version} · {report.status}</small></span><span className="date">{new Date(report.created_at).toLocaleDateString()}</span></div>)}
+            {bugReports.slice(0, 8).map((report) => <div className="approval-row" key={report.id}><span><b>{report.title}</b><small>{gameName(report.game_id)} · game version {report.game_version} · {report.status}</small></span><div className="bug-actions"><span className="date">{new Date(report.created_at).toLocaleDateString()}</span><select className="bug-status-select" value={report.status} onChange={(event) => void changeBugStatus(report, event.target.value as BugReportStatus)}>{bugStatusOptions.map((status) => <option key={status} value={status}>{status.replaceAll("_", " ")}</option>)}</select></div></div>)}
             {!bugReports.length && <p className="empty-state">No bug reports for visible titles.</p>}
+          </section>
+          <section className="approval-section"><div className="table-heading"><div><h3>Notification inbox</h3><span>Title-routed bug notifications grouped by game</span></div><FileCheck2 size={18} /></div>
+            {notificationGroups.length ? notificationGroups.map(([gameId, items]) => <div className="approval-row" key={gameId}><span><b>{gameName(gameId)}</b><small>{items.length} notification(s) · {items.map((item) => item.report_id).join(", ")}</small></span><span className="date">{items[0]?.kind.replaceAll("_", " ")}</span></div>) : <p className="empty-state">No routed notifications.</p>}
           </section>
           <section className="approval-section"><div className="table-heading"><div><h3>Release archive</h3><span>Archived variants stay recoverable until super-admin purge</span></div><Archive size={18} /></div>
             {archives.length ? archives.slice(0, 12).map((archive) => <div className="approval-row" key={archive.id}><span><b>{gameName(releases.find((release) => release.id === archive.release_id)?.game_id ?? archive.release_id)}</b><small>{new Date(archive.archived_at).toLocaleDateString()} · by {archive.archived_by}{archive.reason ? ` · ${archive.reason}` : ""}</small></span>{user.roles.includes("super_admin") ? <button className="reject-button" onClick={() => void purgeArchive(archive)}><X size={13} />Purge</button> : <span className="date">Soft archive</span>}</div>) : <p className="empty-state">No archived release snapshots.</p>}

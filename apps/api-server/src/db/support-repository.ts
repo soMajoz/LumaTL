@@ -11,7 +11,7 @@ function iso(value: unknown): string {
 export async function loadSupportStore(client: SupportRepositoryClient, store: SupportStore): Promise<void> {
   const [sources, reports, notifications, threads, messages] = await Promise.all([
     client.query("SELECT id, game_id, type, display_name, url, description, added_by, status, verified_at, created_at FROM game_sources ORDER BY created_at ASC"),
-    client.query("SELECT id, game_id, game_version, release_id, reporter_user_id, status, title, description, original_text, translated_text, translation_key, diagnostic_consent, created_at FROM bug_reports ORDER BY created_at ASC"),
+    client.query("SELECT id, game_id, game_version, release_id, resolution_release_id, reporter_user_id, status, title, description, original_text, translated_text, translation_key, diagnostic_consent, created_at, updated_at FROM bug_reports ORDER BY created_at ASC"),
     client.query("SELECT user_id, kind, game_id, bug_report_id, payload FROM notifications ORDER BY created_at ASC"),
     client.query("SELECT id, space, visibility, owner_user_id, game_id FROM chat_threads ORDER BY created_at ASC"),
     client.query("SELECT id, thread_id, author_user_id, body, created_at, edited_at FROM chat_messages ORDER BY created_at ASC"),
@@ -30,10 +30,10 @@ export async function loadSupportStore(client: SupportRepositoryClient, store: S
   store.bugReports.clear();
   for (const row of reports.rows) {
     const report: BugReport = {
-      id: String(row.id), game_id: String(row.game_id), game_version: String(row.game_version), release_id: row.release_id ? String(row.release_id) : undefined,
+      id: String(row.id), game_id: String(row.game_id), game_version: String(row.game_version), release_id: row.release_id ? String(row.release_id) : undefined, resolution_release_id: row.resolution_release_id ? String(row.resolution_release_id) : undefined,
       reporter_user_id: String(row.reporter_user_id), status: row.status as BugReport["status"], title: String(row.title), description: String(row.description),
       original_text: row.original_text ? String(row.original_text) : undefined, translated_text: row.translated_text ? String(row.translated_text) : undefined,
-      translation_key: row.translation_key ? String(row.translation_key) : undefined, diagnostic_consent: Boolean(row.diagnostic_consent), created_at: iso(row.created_at),
+      translation_key: row.translation_key ? String(row.translation_key) : undefined, diagnostic_consent: Boolean(row.diagnostic_consent), created_at: iso(row.created_at), updated_at: row.updated_at ? iso(row.updated_at) : undefined,
     };
     store.bugReports.set(report.id, report);
   }
@@ -75,10 +75,14 @@ export async function updateSourceStatus(client: SupportRepositoryClient, source
 
 export async function insertBugReport(client: SupportRepositoryClient, report: BugReport): Promise<void> {
   await client.query(
-    `INSERT INTO bug_reports (id, game_id, game_version, release_id, reporter_user_id, status, title, description, original_text, translated_text, translation_key, diagnostic_consent, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-    [report.id, report.game_id, report.game_version, report.release_id ?? null, report.reporter_user_id, report.status, report.title, report.description, report.original_text ?? null, report.translated_text ?? null, report.translation_key ?? null, report.diagnostic_consent, report.created_at],
+    `INSERT INTO bug_reports (id, game_id, game_version, release_id, resolution_release_id, reporter_user_id, status, title, description, original_text, translated_text, translation_key, diagnostic_consent, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+    [report.id, report.game_id, report.game_version, report.release_id ?? null, report.resolution_release_id ?? null, report.reporter_user_id, report.status, report.title, report.description, report.original_text ?? null, report.translated_text ?? null, report.translation_key ?? null, report.diagnostic_consent, report.created_at],
   );
+}
+
+export async function updateBugReportStatus(client: SupportRepositoryClient, reportId: string, status: BugReport["status"], resolutionReleaseId?: string): Promise<void> {
+  await client.query("UPDATE bug_reports SET status = $1, resolution_release_id = $2, updated_at = NOW() WHERE id = $3", [status, resolutionReleaseId ?? null, reportId]);
 }
 
 export async function insertNotification(client: SupportRepositoryClient, notification: BugReportNotification): Promise<void> {
@@ -106,9 +110,9 @@ export async function insertBugReportWithNotifications(
 ): Promise<void> {
   await withTransaction(client, async (runner) => {
     await runner.query(
-      `INSERT INTO bug_reports (id, game_id, game_version, release_id, reporter_user_id, status, title, description, original_text, translated_text, translation_key, diagnostic_consent, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-      [report.id, report.game_id, report.game_version, report.release_id ?? null, report.reporter_user_id, report.status, report.title, report.description, report.original_text ?? null, report.translated_text ?? null, report.translation_key ?? null, report.diagnostic_consent, report.created_at],
+      `INSERT INTO bug_reports (id, game_id, game_version, release_id, resolution_release_id, reporter_user_id, status, title, description, original_text, translated_text, translation_key, diagnostic_consent, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+      [report.id, report.game_id, report.game_version, report.release_id ?? null, report.resolution_release_id ?? null, report.reporter_user_id, report.status, report.title, report.description, report.original_text ?? null, report.translated_text ?? null, report.translation_key ?? null, report.diagnostic_consent, report.created_at],
     );
     for (const notification of notifications) {
       await runner.query(

@@ -24,6 +24,7 @@ describe("release workflow migration", () => {
       { id: "010_notification_outbox", file: "migrations/010_notification_outbox.sql" },
       { id: "011_auth_revocation", file: "migrations/011_auth_revocation.sql" },
       { id: "012_rate_limit_windows", file: "migrations/012_rate_limit_windows.sql" },
+      { id: "013_bug_report_resolution", file: "migrations/013_bug_report_resolution.sql" },
     ]);
   });
 
@@ -56,6 +57,12 @@ describe("release workflow migration", () => {
     expect(authSql).toContain("provider_token_hash TEXT NOT NULL");
     expect(authSql).toContain("fingerprint TEXT NOT NULL");
     expect(authSql).toContain("expires_at TIMESTAMPTZ NOT NULL");
+  });
+
+  it("links bug report completion to an auditable release", () => {
+    const supportResolutionSql = readMigration("013_bug_report_resolution.sql");
+    expect(supportResolutionSql).toContain("resolution_release_id");
+    expect(supportResolutionSql).toContain("REFERENCES translation_releases(id) ON DELETE RESTRICT");
   });
 
   it("defines dynamic catalog, bug report, notification, and chat records", () => {

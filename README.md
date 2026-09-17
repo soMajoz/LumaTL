@@ -65,6 +65,9 @@ GET  /games/:id/sources
 POST /games/:id/sources
 POST /bug-reports
 GET  /notifications
+GET  /admin/bug-reports
+PATCH /admin/bug-reports/:id/status
+GET  /admin/notifications
 GET  /chat/spaces
 GET  /chat/threads
 POST /chat/threads

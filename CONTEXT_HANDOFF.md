@@ -39,7 +39,7 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 
 ## Implemented backend
 
-- Ordered PostgreSQL migrations `001` through `012`, checksum validation, transactional migration runner.
+- Ordered PostgreSQL migrations `001` through `013`, checksum validation, transactional migration runner.
 - Users, roles, subscriptions, devices, refresh-token hashes, launch sessions, installations, launch journal.
 - Roles: `customer`, `translator`, `publisher`, `reviewer`, `moderator`, `admin`, `super_admin`.
 - Role-specific title scopes: translator/publisher/reviewer rights are kept separately.
@@ -52,6 +52,7 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 - Required game identity rules: expected executable names and required relative marker files.
 - Game sources with publisher proposal and admin approval.
 - Bug reports with exact game version/release, diagnostic consent, title-routed notifications.
+- Bug report lifecycle transitions with scoped status management and an optional resolution release link.
 - Four chat spaces: administration, publishers, users, moderation, with role ACL.
 - Billing webhook HMAC verification and event idempotency.
 - Subscription expiry reconciliation.
@@ -167,6 +168,7 @@ POST /admin/artifacts/:packageId/rewrap
 POST /bug-reports
 GET  /notifications
 GET  /admin/bug-reports
+PATCH /admin/bug-reports/:id/status
 GET  /admin/notifications
 GET  /chat/spaces
 GET  /chat/threads
@@ -179,7 +181,7 @@ POST /chat/threads/:id/messages
 
 Latest local verification:
 
-- `pnpm test`: 33 test files, 121 tests passed.
+- `pnpm test`: 33 test files, 122 tests passed.
 - Current post-checkpoint target includes strict API/shared input validation, exact-installation launch enforcement, translator source proposals, multi-category catalog hydration, explicit launcher candidate confirmation, provider URL/path hardening, and staging smoke installation registration.
 - `pnpm typecheck`: passed.
 - `pnpm build`: API, admin panel, website, desktop, package-builder, and Ren'Py inspector passed.

@@ -197,12 +197,66 @@ describe("catalog, sources, reports, and chat API", () => {
     const publisher = await login("publisher@lumatl.local", "publisher-password", "bug-publisher-device");
     const notifications = await app.inject({ method: "GET", url: "/notifications", headers: { authorization: `Bearer ${publisher.access_token}` } });
     expect(notifications.json().notifications).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "bug_report" })]));
+    const reportId = response.json().report.id as string;
+    const invalidReleaseTransition = await app.inject({
+      method: "PATCH",
+      url: `/admin/bug-reports/${reportId}/status`,
+      headers: { authorization: `Bearer ${publisher.access_token}` },
+      payload: { status: "released", resolution_release_id: "aurora-v3-latest" },
+    });
+    expect(invalidReleaseTransition.statusCode).toBe(409);
+
+    const customerCannotUpdate = await app.inject({
+      method: "PATCH",
+      url: `/admin/bug-reports/${reportId}/status`,
+      headers: { authorization: `Bearer ${user.access_token}` },
+      payload: { status: "triaged" },
+    });
+    expect(customerCannotUpdate.statusCode).toBe(403);
+
+    const triaged = await app.inject({
+      method: "PATCH",
+      url: `/admin/bug-reports/${reportId}/status`,
+      headers: { authorization: `Bearer ${publisher.access_token}` },
+      payload: { status: "triaged" },
+    });
+    expect(triaged.statusCode).toBe(200);
+    const inProgress = await app.inject({
+      method: "PATCH",
+      url: `/admin/bug-reports/${reportId}/status`,
+      headers: { authorization: `Bearer ${publisher.access_token}` },
+      payload: { status: "in_progress" },
+    });
+    expect(inProgress.statusCode).toBe(200);
+    const fixed = await app.inject({
+      method: "PATCH",
+      url: `/admin/bug-reports/${reportId}/status`,
+      headers: { authorization: `Bearer ${publisher.access_token}` },
+      payload: { status: "fixed" },
+    });
+    expect(fixed.statusCode).toBe(200);
 
     const admin = await login("admin@lumatl.local", "admin-password", "bug-admin-device");
     const adminReports = await app.inject({ method: "GET", url: "/admin/bug-reports", headers: { authorization: `Bearer ${admin.access_token}` } });
     expect(adminReports.json().bug_reports).toEqual(expect.arrayContaining([expect.objectContaining({ id: response.json().report.id })]));
     const adminNotifications = await app.inject({ method: "GET", url: "/admin/notifications", headers: { authorization: `Bearer ${admin.access_token}` } });
     expect(adminNotifications.json().notifications).toEqual(expect.arrayContaining([expect.objectContaining({ report_id: response.json().report.id })]));
+    const released = await app.inject({
+      method: "PATCH",
+      url: `/admin/bug-reports/${reportId}/status`,
+      headers: { authorization: `Bearer ${admin.access_token}` },
+      payload: { status: "released", resolution_release_id: "aurora-v3-latest" },
+    });
+    expect(released.statusCode).toBe(200);
+    expect(released.json().report).toMatchObject({ status: "released", resolution_release_id: "aurora-v3-latest" });
+
+    const mismatchedRelease = await app.inject({
+      method: "PATCH",
+      url: `/admin/bug-reports/${reportId}/status`,
+      headers: { authorization: `Bearer ${admin.access_token}` },
+      payload: { status: "released", resolution_release_id: "aurora-v212" },
+    });
+    expect(mismatchedRelease.statusCode).toBe(409);
   });
 
   it("exposes only the chat spaces allowed by the account role", async () => {

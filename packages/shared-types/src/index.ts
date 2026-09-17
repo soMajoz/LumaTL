@@ -277,6 +277,7 @@ export type BugReport = {
   game_id: string;
   game_version: string;
   release_id?: string;
+  resolution_release_id?: string;
   reporter_user_id: string;
   status: BugReportStatus;
   title: string;
@@ -286,7 +287,23 @@ export type BugReport = {
   translation_key?: string;
   diagnostic_consent: boolean;
   created_at: string;
+  updated_at?: string;
 };
+
+const bugReportTransitions: Readonly<Record<BugReportStatus, readonly BugReportStatus[]>> = {
+  new: ["triaged", "duplicate", "wont_fix"],
+  triaged: ["in_progress", "needs_info", "duplicate", "wont_fix"],
+  in_progress: ["needs_info", "fixed", "duplicate", "wont_fix"],
+  needs_info: ["triaged", "in_progress", "duplicate", "wont_fix"],
+  fixed: ["released", "in_progress"],
+  released: [],
+  duplicate: [],
+  wont_fix: [],
+};
+
+export function canTransitionBugReportStatus(current: BugReportStatus, next: BugReportStatus): boolean {
+  return current === next || bugReportTransitions[current].includes(next);
+}
 
 export type BugReportAssignment = {
   user_id: string;

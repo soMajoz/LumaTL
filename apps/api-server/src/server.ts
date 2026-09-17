@@ -22,6 +22,8 @@ import {
 import { addNotifications, createBugReport, createSource, createSupportStore, withSourceStatus, validateSourceUrl } from "./support.js";
 import {
   authorizeReleaseAction,
+  bugReportStatuses,
+  canTransitionBugReportStatus,
   canDecideApprovalRequest,
   chatSpaces,
   chatPermissions,
@@ -54,7 +56,7 @@ import { claimLaunchArtifact, cleanupAuthState, expireLaunchSessions as expireLa
 import { cleanupRateLimitWindows, consumePersistentRateLimit } from "./db/rate-limit-repository.js";
 import { insertAuditEvent } from "./db/audit-repository.js";
 import { insertLaunchJournal, loadInstallations, upsertInstallation } from "./db/installation-repository.js";
-import { insertBugReportWithNotifications, insertChatMessage, insertChatThread, insertSource, loadSupportStore, processNotificationOutbox, updateSourceStatus } from "./db/support-repository.js";
+import { insertBugReportWithNotifications, insertChatMessage, insertChatThread, insertSource, loadSupportStore, processNotificationOutbox, updateBugReportStatus, updateSourceStatus } from "./db/support-repository.js";
 import { catalogForTierFromStore, createCatalogStore, insertCategory, insertGameWithCategories, loadCatalogStore, updateGameIdentityRules, updateGameStatus } from "./db/catalog-repository.js";
 import {
   insertApprovalRequest,
@@ -1408,6 +1410,37 @@ app.get("/admin/bug-reports", async (request, reply) => {
   if (!elevated && !auth.user.roles.some((role) => ["publisher", "translator", "reviewer"].includes(role))) return reply.code(403).send({ error: "operational_visibility_denied" });
   const reports = [...supportStore.bugReports.values()].filter((report) => elevated || assigned.has(report.game_id));
   return { bug_reports: reports };
+});
+app.patch("/admin/bug-reports/:id/status", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  const reportId = (request.params as { id: string }).id;
+  const report = supportStore.bugReports.get(reportId);
+  if (!report) return reply.code(404).send({ error: "bug_report_not_found" });
+  const elevated = auth.user.roles.includes("admin") || auth.user.roles.includes("super_admin") || auth.user.roles.includes("moderator");
+  const assigned = auth.user.assigned_game_ids.includes(report.game_id);
+  const titleStaff = auth.user.roles.some((role) => ["publisher", "translator", "reviewer"].includes(role));
+  if (!elevated && (!titleStaff || !assigned)) return reply.code(403).send({ error: "bug_report_scope_denied" });
+  const body = bodyObject(request.body);
+  const status = typeof body?.status === "string" ? body.status as import("@lumatl/shared-types").BugReportStatus : undefined;
+  const resolutionReleaseId = body ? optionalText(body.resolution_release_id, inputLimits.id) : undefined;
+  if (!body || !status || !bugReportStatuses.includes(status) || !isOptionalText(body.resolution_release_id, inputLimits.id)) return reply.code(400).send({ error: "invalid_bug_report_status" });
+  if (!canTransitionBugReportStatus(report.status, status)) return reply.code(409).send({ error: "invalid_bug_report_transition" });
+  const nextResolutionReleaseId = resolutionReleaseId ?? report.resolution_release_id;
+  if (status === "released") {
+    if (!nextResolutionReleaseId) return reply.code(400).send({ error: "resolution_release_required" });
+    const resolutionRelease = releaseStore.get(nextResolutionReleaseId);
+    const versionMatches = resolutionRelease?.compatibility.kind === "exact"
+      && normalizeGameVersion(resolutionRelease.compatibility.game_version) === normalizeGameVersion(report.game_version);
+    if (!resolutionRelease || resolutionRelease.game_id !== report.game_id || resolutionRelease.status !== "published" || (!versionMatches && report.release_id !== resolutionRelease.id)) {
+      return reply.code(409).send({ error: "resolution_release_mismatch" });
+    }
+  }
+  const updated = { ...report, status, resolution_release_id: nextResolutionReleaseId, updated_at: new Date().toISOString() };
+  if (persistencePool) await updateBugReportStatus(persistencePool, report.id, status, nextResolutionReleaseId);
+  supportStore.bugReports.set(report.id, updated);
+  await recordAudit(auth.user.id, "bug_report_status_changed", "bug_report", report.id, { from: report.status, to: status, resolution_release_id: nextResolutionReleaseId ?? null });
+  return { report: updated };
 });
 app.get("/chat/spaces", async (request, reply) => {
   const auth = authenticatedRequest(request);
