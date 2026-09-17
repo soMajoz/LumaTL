@@ -19,6 +19,7 @@ const ADAPTER_RELEASE_SHA256: &str = match option_env!("LUMATL_RENPY_ADAPTER_REL
 };
 
 const GAME_PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const HIDDEN_GAME_PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const GAME_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Serialize)]
@@ -127,6 +128,36 @@ fn has_renpy_signal(path: &Path) -> bool {
     script_signal || executable_signal
 }
 
+fn parse_version_text(content: &str) -> Option<String> {
+    let mut current = String::new();
+    for character in content.chars() {
+        if character.is_ascii_digit() || character == '.' {
+            current.push(character);
+        } else if !current.is_empty() {
+            break;
+        }
+    }
+    let trimmed = current.trim_matches('.').to_string();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+fn parse_renpy_options_version(content: &str) -> Option<String> {
+    content.lines().find_map(|line| {
+        let lower = line.to_ascii_lowercase();
+        if !lower.contains("define config.version") {
+            return None;
+        }
+        let (_, value) = line.split_once('=')?;
+        let value = value.trim();
+        let quote = value.chars().next()?;
+        if quote != '"' && quote != '\'' {
+            return None;
+        }
+        let end = value[1..].find(quote)?;
+        parse_version_text(&value[1..=end])
+    })
+}
+
 fn detected_version(path: &Path) -> Option<String> {
     [
         path.join("version.txt"),
@@ -134,18 +165,40 @@ fn detected_version(path: &Path) -> Option<String> {
     ]
     .iter()
     .find_map(|candidate| fs::read_to_string(candidate).ok())
-    .and_then(|content| {
-        let mut current = String::new();
-        for character in content.chars() {
-            if character.is_ascii_digit() || character == '.' {
-                current.push(character);
-            } else if !current.is_empty() {
-                break;
-            }
-        }
-        let trimmed = current.trim_matches('.').to_string();
-        (!trimmed.is_empty()).then_some(trimmed)
+    .and_then(|content| parse_version_text(&content))
+    .or_else(|| {
+        [
+            path.join("game").join("options.rpy"),
+            path.join("game").join("script").join("options.rpy"),
+        ]
+        .iter()
+        .find_map(|candidate| {
+            fs::read_to_string(candidate)
+                .ok()
+                .and_then(|content| parse_renpy_options_version(&content))
+        })
     })
+}
+
+#[cfg(windows)]
+fn hide_process_windows(process_id: u32) {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, TRUE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, ShowWindow, SW_HIDE,
+    };
+
+    unsafe extern "system" fn hide_window_callback(window: HWND, process: LPARAM) -> i32 {
+        let mut owner = 0u32;
+        GetWindowThreadProcessId(window, &mut owner);
+        if owner == process as u32 {
+            ShowWindow(window, SW_HIDE);
+        }
+        TRUE
+    }
+
+    unsafe {
+        EnumWindows(Some(hide_window_callback), process_id as LPARAM);
+    }
 }
 
 fn fingerprint(path: &Path) -> Option<String> {
@@ -547,6 +600,8 @@ fn wait_for_game_exit(
     child: &mut Child,
     mut heartbeat: impl FnMut() -> bool,
     mut on_lease_failure: impl FnMut(&mut Child),
+    mut keep_window_hidden: impl FnMut(),
+    process_poll_interval: Duration,
 ) -> (&'static str, bool) {
     let mut missed_heartbeats = 0u8;
     let mut failed_lease = false;
@@ -554,6 +609,7 @@ fn wait_for_game_exit(
     let mut next_heartbeat = Instant::now() + GAME_HEARTBEAT_INTERVAL;
 
     loop {
+        keep_window_hidden();
         match child.try_wait() {
             Ok(Some(_status)) => break,
             Ok(None) => {
@@ -570,7 +626,7 @@ fn wait_for_game_exit(
                         }
                     }
                 }
-                thread::sleep(GAME_PROCESS_POLL_INTERVAL);
+                thread::sleep(process_poll_interval);
             }
             Err(_) => {
                 // A failed wait is not evidence that the game exited. Kill
@@ -599,6 +655,7 @@ fn launch_game_internal(
     api_base_url: String,
     access_token: Zeroizing<String>,
     launch_session_id: String,
+    hide_window: bool,
 ) -> Result<GameLaunchHandle, String> {
     if !pipe_name.starts_with(r"\\.\pipe\") || session_token.trim().is_empty() {
         return Err("provider launch grant is invalid".to_string());
@@ -619,12 +676,17 @@ fn launch_game_internal(
     let bootstrap = prepare_bootstrap(&root)?;
     let bootstrap_cache = root.join("game").join("zz_lumatl_bootstrap.rpyc");
 
-    let mut child = match Command::new(&executable)
+    let mut command = Command::new(&executable);
+    command
         .current_dir(&root)
         .env("LUMATL_PIPE_NAME", &pipe_name)
-        .env("LUMATL_SESSION_TOKEN", session_token.as_str())
-        .spawn()
-    {
+        .env("LUMATL_SESSION_TOKEN", session_token.as_str());
+    #[cfg(windows)]
+    if hide_window {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
             let _ = fs::remove_file(&bootstrap);
@@ -632,6 +694,10 @@ fn launch_game_internal(
         }
     };
     let process_id = child.id();
+    #[cfg(windows)]
+    if hide_window {
+        hide_process_windows(process_id);
+    }
     let cleanup_bootstrap = bootstrap.clone();
     let cleanup_cache = bootstrap_cache.clone();
     let cleanup_provider = provider.clone();
@@ -664,6 +730,17 @@ fn launch_game_internal(
                     "failed",
                     Some(provider_session_token.as_str()),
                 );
+            },
+            || {
+                #[cfg(windows)]
+                if hide_window {
+                    hide_process_windows(process_id);
+                }
+            },
+            if hide_window {
+                HIDDEN_GAME_PROCESS_POLL_INTERVAL
+            } else {
+                GAME_PROCESS_POLL_INTERVAL
             },
         );
         let _ = fs::remove_file(cleanup_bootstrap);
@@ -698,7 +775,9 @@ fn launch_translated_game(
     fingerprint: Option<String>,
     _expected_executable_names: Option<Vec<String>>,
     _required_relative_paths: Option<Vec<String>>,
+    hide_window: Option<bool>,
 ) -> Result<GameLaunchHandle, String> {
+    let hide_window = hide_window.unwrap_or(false);
     let access_token = Zeroizing::new(access_token);
     let launch_identity =
         provider::fetch_launch_identity(&api_base_url, &access_token, &launch_session_id)?;
@@ -761,6 +840,7 @@ fn launch_translated_game(
         api_base_url.clone(),
         access_token.clone(),
         launch_session_id.clone(),
+        hide_window,
     ) {
         Ok(handle) => Ok(handle),
         Err(error) => {
@@ -803,7 +883,7 @@ mod tests {
         verify_game_folder_internal, LUMATL_BOOTSTRAP,
     };
     use std::fs::{copy, create_dir_all, read_to_string, remove_dir_all, write};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::Stdio;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
     use zeroize::Zeroizing;
@@ -872,6 +952,58 @@ mod tests {
         assert!(prepare_bootstrap(&root).unwrap_err().contains("non-LumaTL"));
         assert_eq!(read_to_string(bootstrap).unwrap(), "foreign bootstrap");
         remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn detects_exact_config_version_from_renpy_options() {
+        assert_eq!(
+            super::parse_renpy_options_version(
+                "define config.name = \"Sample\"\ndefine config.version = \"0.3.6.34\"\n"
+            ),
+            Some("0.3.6.34".to_string())
+        );
+        assert_eq!(
+            super::parse_renpy_options_version("define config.version = \"v0.22.1\" # exact\n"),
+            Some("0.22.1".to_string())
+        );
+    }
+
+    #[test]
+    #[ignore = "manual QA only; set LUMATL_REAL_GAME_FIXTURES_DIR to authorized local copies"]
+    fn verifies_authorized_real_renpy_fixture_copies() {
+        let root = std::env::var("LUMATL_REAL_GAME_FIXTURES_DIR")
+            .expect("set LUMATL_REAL_GAME_FIXTURES_DIR to the copied fixture root");
+        let fixtures = [
+            (
+                "TheFixer-0.3.6.34-pc",
+                "0.3.6.34",
+                "TheFixer.exe",
+                "game/options.rpy",
+            ),
+            (
+                "CorruptedKingdoms-0.22.1-pc_Rus",
+                "0.22.1",
+                "CorruptedKingdoms.exe",
+                "game/script/options.rpy",
+            ),
+        ];
+
+        for (directory, version, executable, marker) in fixtures {
+            let game_root = Path::new(&root).join(directory);
+            let result = super::verify_game_folder_internal(
+                &game_root,
+                Some(version),
+                None,
+                &[executable.to_string()],
+                &[marker.to_string()],
+            );
+            assert!(
+                result.accepted,
+                "fixture {directory} failed verification: {:?}",
+                result.reasons
+            );
+            assert_eq!(result.detected_version.as_deref(), Some(version));
+        }
     }
 
     #[test]
@@ -999,6 +1131,7 @@ mod tests {
             "https://127.0.0.1:1".to_string(),
             Zeroizing::new("access-token".to_string()),
             "launch-native-test".to_string(),
+            false,
         )
         .expect("verified Windows process should launch");
 
@@ -1030,7 +1163,13 @@ mod tests {
             .spawn()
             .expect("Windows ping.exe must be available");
         let started = Instant::now();
-        let (terminal_stage, failed_lease) = super::wait_for_game_exit(&mut child, || true, |_| {});
+        let (terminal_stage, failed_lease) = super::wait_for_game_exit(
+            &mut child,
+            || true,
+            |_| {},
+            || {},
+            super::GAME_PROCESS_POLL_INTERVAL,
+        );
 
         assert_eq!(terminal_stage, "game_exited");
         assert!(!failed_lease);

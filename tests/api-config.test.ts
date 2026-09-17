@@ -61,6 +61,13 @@ describe("API runtime configuration", () => {
     }).allowedOrigins).toEqual(["http://[::1]:3000"]);
   });
 
+  it("allows the Tauri localhost origin used by the desktop WebView", () => {
+    expect(readApiRuntimeConfig({
+      ...productionEnv,
+      LUMATL_ALLOWED_ORIGINS: "http://tauri.localhost",
+    }).allowedOrigins).toEqual(["http://tauri.localhost"]);
+  });
+
   it("rejects production origins with a non-root path", () => {
     expect(() => readApiRuntimeConfig({
       ...productionEnv,

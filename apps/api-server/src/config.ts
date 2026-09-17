@@ -33,7 +33,7 @@ function isAllowedProductionOrigin(origin: string): boolean {
     }
     if (parsed.protocol === "https:") return true;
     const hostname = parsed.hostname.replace(/^\[|\]$/g, "");
-    return parsed.protocol === "http:" && ["localhost", "127.0.0.1", "::1"].includes(hostname);
+    return parsed.protocol === "http:" && ["localhost", "127.0.0.1", "::1", "tauri.localhost"].includes(hostname);
   } catch {
     return false;
   }

@@ -60,6 +60,32 @@ describe("Ren'Py adapter", () => {
     expect(inspectRenpyGame(fixture).fingerprint).toMatch(/^[a-f0-9]{64}$/);
   });
 
+  it("detects the exact Ren'Py version from options.rpy", () => {
+    const root = mkdtempSync(join(tmpdir(), "lumatl-options-version-"));
+    mkdirSync(join(root, "game"));
+    writeFileSync(join(root, "game", "script.rpy"), "label start:\n    return\n");
+    writeFileSync(join(root, "game", "options.rpy"), 'define config.version = "0.3.6.34"\n');
+    writeFileSync(join(root, "Aurora.exe"), "fixture");
+
+    expect(inspectRenpyGame(root)).toMatchObject({
+      valid: true,
+      detected_version: "0.3.6.34",
+    });
+  });
+
+  it("detects the exact Ren'Py version from a nested script/options.rpy", () => {
+    const root = mkdtempSync(join(tmpdir(), "lumatl-nested-options-version-"));
+    mkdirSync(join(root, "game", "script"), { recursive: true });
+    writeFileSync(join(root, "game", "script", "script.rpy"), "label start:\n    return\n");
+    writeFileSync(join(root, "game", "script", "options.rpy"), 'define config.version = "0.22.1"\n');
+    writeFileSync(join(root, "CorruptedKingdoms.exe"), "fixture");
+
+    expect(inspectRenpyGame(root)).toMatchObject({
+      valid: true,
+      detected_version: "0.22.1",
+    });
+  });
+
   it("does not scan beyond the supplied discovery roots and detects the game version", () => {
     const root = mkdtempSync(join(tmpdir(), "lumatl-discovery-"));
     const gameRoot = join(root, "Aurora Letters");

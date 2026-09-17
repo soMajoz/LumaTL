@@ -31,6 +31,18 @@ function readDetectedVersion(gameRoot: string): string | null {
       // A missing version marker is acceptable; the API can still use a fingerprint.
     }
   }
+  for (const optionsPath of [
+    join(gameRoot, "game", "options.rpy"),
+    join(gameRoot, "game", "script", "options.rpy"),
+  ]) {
+    try {
+      const options = readFileSync(optionsPath, "utf8");
+      const match = options.match(/^\s*define\s+config\.version\s*=\s*["']v?(\d+(?:\.\d+){0,3})["']/im);
+      if (match?.[1]) return normalizeGameVersion(match[1]);
+    } catch {
+      // Try the next bounded options.rpy location.
+    }
+  }
   return null;
 }
 
