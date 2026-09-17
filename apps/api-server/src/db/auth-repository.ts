@@ -1,6 +1,6 @@
 import type { AuthStore, AuthUserRecord } from "../auth.js";
 import { hashOpaqueToken } from "../auth.js";
-import type { DeviceRecord, LaunchJournalEntry, LaunchSession, SubscriptionEvent, SubscriptionStatus, SubscriptionTier, SystemRole } from "@lumatl/shared-types";
+import type { DeviceRecord, LaunchJournalEntry, LaunchSession, StaffTitleScope, SubscriptionEvent, SubscriptionStatus, SubscriptionTier, SystemRole } from "@lumatl/shared-types";
 import { withTransaction, type TransactionClient } from "./transaction.js";
 import { insertLaunchJournal } from "./installation-repository.js";
 
@@ -277,9 +277,28 @@ export async function loadAccessSessionState(
   subscription_tier: SubscriptionTier;
   subscription_status: SubscriptionStatus;
   subscription_ends_at?: string;
+  roles: SystemRole[];
+  title_scopes: StaffTitleScope[];
 } | null> {
   const result = await client.query(
-    `SELECT subscription.tier, subscription.status, subscription.ends_at
+    `SELECT subscription.tier, subscription.status, subscription.ends_at,
+            COALESCE(
+              (SELECT array_agg(role ORDER BY role) FROM user_roles WHERE user_id = u.id),
+              ARRAY['customer']::text[]
+            ) AS roles,
+            COALESCE(
+              (SELECT jsonb_agg(jsonb_build_object('game_id', scope.game_id, 'role', scope.role) ORDER BY scope.game_id, scope.role)
+                 FROM (
+                   SELECT game_id, role
+                     FROM staff_title_scopes
+                    WHERE user_id = u.id AND status = 'active'
+                   UNION
+                   SELECT game_id, 'publisher' AS role
+                     FROM publisher_title_scopes
+                    WHERE publisher_id = u.id AND status = 'active'
+                 ) scope),
+              '[]'::jsonb
+            ) AS title_scopes
        FROM users u
        JOIN devices d ON d.user_id = u.id
        JOIN LATERAL (
@@ -306,11 +325,15 @@ export async function loadAccessSessionState(
   if (!row) return null;
   const subscriptionStatus = row.status as SubscriptionStatus;
   const endsAt = row.ends_at ? iso(row.ends_at) : undefined;
+  const roles: SystemRole[] = Array.isArray(row.roles) ? row.roles as SystemRole[] : ["customer"];
+  const titleScopes = Array.isArray(row.title_scopes) ? row.title_scopes as StaffTitleScope[] : [];
   return {
     active: subscriptionStatus === "active" && (!endsAt || Date.parse(endsAt) > Date.now()),
     subscription_tier: row.tier as SubscriptionTier,
     subscription_status: subscriptionStatus,
     ...(endsAt ? { subscription_ends_at: endsAt } : {}),
+    roles,
+    title_scopes: titleScopes,
   };
 }
 

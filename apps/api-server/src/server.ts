@@ -19,6 +19,7 @@ import {
   revokeAccessSession,
   revokeRefreshToken,
   rotateProviderSessionToken,
+  type AccessTokenClaims,
 } from "./auth.js";
 import { addNotifications, createBugReport, createSource, createSupportStore, withSourceStatus, validateSourceUrl } from "./support.js";
 import {
@@ -38,10 +39,12 @@ import {
   visibleChatSpaces,
   validateGameIdentityRules,
   type ApprovalRequestKind,
+  type AuthenticatedUser,
   type GameCategory,
   type GameSummary,
   type ChatMessage,
   type ChatThread,
+  type DeviceRecord,
   type ReleaseApprovalRequest,
   type ReleaseWorkflowAction,
   type ReleaseWorkflowActor,
@@ -334,31 +337,56 @@ function manifestVerificationPublicKey(): string | undefined {
       : undefined;
 }
 
-function authenticatedRequest(request: { headers: Record<string, string | string[] | undefined> }) {
+type AuthenticatedRequest = {
+  user: AuthenticatedUser;
+  device: DeviceRecord;
+  claims: AccessTokenClaims;
+};
+const requestAuthorizationCache = new WeakMap<object, AuthenticatedRequest | null>();
+
+function authenticatedRequest(request: { headers: Record<string, string | string[] | undefined> }): AuthenticatedRequest | null {
+  if (persistencePool && requestAuthorizationCache.has(request)) {
+    return requestAuthorizationCache.get(request) ?? null;
+  }
   const token = bearerToken(request);
   return token ? authenticateAccessToken(authStore, token, authSecret) : null;
 }
 
 async function authoritativeAuthenticatedRequest(
   request: { headers: Record<string, string | string[] | undefined> },
-): Promise<NonNullable<ReturnType<typeof authenticatedRequest>> | null> {
+): Promise<AuthenticatedRequest | null> {
+  if (persistencePool && requestAuthorizationCache.has(request)) {
+    return requestAuthorizationCache.get(request) ?? null;
+  }
   const auth = authenticatedRequest(request);
-  if (!auth || !persistencePool) return auth;
+  if (!persistencePool) return auth;
+  if (!auth) {
+    requestAuthorizationCache.set(request, null);
+    return null;
+  }
   const state = await loadAccessSessionState(persistencePool, {
     userId: auth.user.id,
     deviceId: auth.device.id,
     sessionId: auth.claims.session_id,
   });
-  if (!state?.active) return null;
+  if (!state?.active) {
+    requestAuthorizationCache.set(request, null);
+    return null;
+  }
+  const scoped = deriveActiveScopes(state.roles, state.title_scopes);
   const user = {
     ...auth.user,
+    roles: state.roles,
+    ...scoped,
     subscription_tier: state.subscription_tier,
     subscription_status: state.subscription_status,
     ...(state.subscription_ends_at ? { subscription_ends_at: state.subscription_ends_at } : { subscription_ends_at: undefined }),
   };
   const currentUser = authStore.users.get(user.id);
   if (currentUser) authStore.users.set(user.id, { ...currentUser, ...user });
-  return { ...auth, user };
+  const authoritative = { ...auth, user };
+  requestAuthorizationCache.set(request, authoritative);
+  return authoritative;
 }
 
 function opaqueTokenMatches(token: string, expectedHash: string): boolean {
@@ -538,6 +566,11 @@ app.addHook("onRequest", async (request, reply) => {
       .header("retry-after", String(decision.retry_after_seconds))
       .send({ error: "rate_limit_exceeded", retry_after_seconds: decision.retry_after_seconds });
   }
+});
+
+app.addHook("preHandler", async (request) => {
+  if (!persistencePool || !bearerToken(request)) return;
+  await authoritativeAuthenticatedRequest(request);
 });
 
 function actorFor(auth: NonNullable<ReturnType<typeof authenticatedRequest>>): ReleaseWorkflowActor {

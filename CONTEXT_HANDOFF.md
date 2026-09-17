@@ -80,6 +80,7 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 - Persisted provider-token hashes are cleared for closed/expired sessions and for pre-claim sessions that never received an artifact.
 - Revoked device bindings cannot be reactivated through a repeated login with the same fingerprint.
 - Persistent login writes device identity and refresh-token state in one transaction, preserves the database-canonical device ID, and refuses to issue a refresh token when a matching device binding is revoked.
+- Persistent bearer requests refresh authoritative roles and title scopes from PostgreSQL in a request-scoped pre-handler, so revoked admin/staff access is not retained in the in-memory cache until access-token expiry.
 
 ## Implemented artifact protection
 
@@ -221,7 +222,7 @@ POST /chat/threads/:id/messages
 
 Latest local verification:
 
-- `pnpm test`: 34 test files, 166 tests passed.
+- `pnpm test`: 34 test files, 167 tests passed.
 - Current post-checkpoint target includes strict API/shared input validation, exact-installation launch enforcement, translator source proposals, multi-category catalog hydration, explicit launcher candidate confirmation, provider URL/path hardening, and staging smoke installation registration.
 - `pnpm typecheck`: passed.
 - `pnpm build`: API, admin panel, website, desktop, package-builder, and Ren'Py inspector passed.
@@ -237,7 +238,7 @@ Latest local verification:
 - On September 17, 2026, the Tauri release packaging pipeline also produced Windows `.exe`, MSI, and NSIS bundles with a test-only environment value; production release builds still require the real public key, Authenticode signing, and clean-VM verification.
 - Launch-session close is now device-bound; cross-device close regression coverage passes alongside provider-token revocation coverage.
 - Launch-session provider grants do not persist an unissued token, recover only stale claims with no provider token, and roll back token/claim state atomically on a failed finalization.
-- Latest full workspace verification completed on September 17, 2026: 34 Vitest files/166 tests, typecheck, all workspace builds, `git diff --check`, Rust fmt/check, and 14 native Rust tests passed. Subsequent targeted artifact/auth/provider checks and the 14-test native Named Pipe suite also pass.
+- Latest full workspace verification completed on September 17, 2026: 34 Vitest files/167 tests, typecheck, all workspace builds, `git diff --check`, Rust fmt/check, and 14 native Rust tests passed. Subsequent targeted artifact/auth/provider checks and the 14-test native Named Pipe suite also pass.
 - Tauri release packaging was rerun after the latest native changes and again produced the Windows executable, MSI, and NSIS bundles using only a test-only public-key environment value.
 
 The repository has a Windows CI workflow at `.github/workflows/quality.yml`.

@@ -323,7 +323,15 @@ describe("persistent auth and audit repositories", () => {
         expect(text).toContain("NOT EXISTS");
         expect(text).toContain("subscription.ends_at > NOW()");
         expect(values).toEqual(["user-1", "device-1", "auth-1"]);
-        return { rows: [{ tier: "vip", status: "active", ends_at: null }] };
+        return {
+          rows: [{
+            tier: "vip",
+            status: "active",
+            ends_at: null,
+            roles: ["publisher"],
+            title_scopes: [{ game_id: "game-1", role: "publisher" }],
+          }],
+        };
       },
     };
 
@@ -350,6 +358,37 @@ describe("persistent auth and audit repositories", () => {
       subscription_tier: "premium",
       subscription_status: "active",
       subscription_ends_at: "2026-12-01T00:00:00.000Z",
+    });
+  });
+
+  it("hydrates current roles and title scopes with the authoritative access session", async () => {
+    const client: AuthRepositoryClient = {
+      async query(text) {
+        expect(text).toContain("FROM user_roles");
+        expect(text).toContain("FROM staff_title_scopes");
+        expect(text).toContain("FROM publisher_title_scopes");
+        return {
+          rows: [{
+            tier: "vip",
+            status: "active",
+            ends_at: null,
+            roles: ["publisher"],
+            title_scopes: [{ game_id: "game-aurora", role: "publisher" }],
+          }],
+        };
+      },
+    };
+
+    await expect(loadAccessSessionState(client, {
+      userId: "user-publisher",
+      deviceId: "device-1",
+      sessionId: "auth-1",
+    })).resolves.toEqual({
+      active: true,
+      subscription_tier: "vip",
+      subscription_status: "active",
+      roles: ["publisher"],
+      title_scopes: [{ game_id: "game-aurora", role: "publisher" }],
     });
   });
 
