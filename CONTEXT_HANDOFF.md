@@ -146,6 +146,9 @@ The branch is expected to stay synchronized with `origin/feature/version-release
 - Native provider HTTP calls fail closed to HTTPS in release builds, allow only loopback HTTP in debug, and reject path/header injection.
 - Native signed launcher update flow verifies embedded RSA public key, manifest signature, HTTPS, version/minimum version, installer extension, 512 MiB maximum, and SHA-256 before starting MSI/EXE.
 - Release Tauri builds fail if `LUMATL_LOADER_UPDATE_PUBLIC_KEY_PEM` is missing.
+- Native Windows launch supports an explicit privacy setting that starts the game with `CREATE_NO_WINDOW` and repeatedly hides any windows owned by the game process while it runs; the setting is opt-in and persisted by the desktop UI.
+- Ren'Py version detection reads exact `config.version` values from both `game/options.rpy` and the bounded `game/script/options.rpy` layout used by the authorized real-game copies.
+- The staging API allowlist accepts the Tauri `http://tauri.localhost` WebView origin while production continues to reject arbitrary non-loopback HTTP origins.
 
 ## Implemented administration
 
@@ -239,6 +242,8 @@ Latest local verification:
 - Native launcher tests: 15 passed, including verified Windows process launch/cleanup, delayed process-exit detection, regular-file identity markers, Named Pipe handshake/reconnect, idle-client shutdown, recursive protocol-frame zeroization, known-installation and Steam-root discovery plus provider URL/path validation.
 - `git diff --check`: passed at the last clean checkpoint.
 - Current uncommitted hardening also passes `git diff --check`, desktop Vite build, staging-smoke TypeScript build, TypeScript typecheck, Rust formatting, and 15 native Rust tests.
+- The authorized local copies of The Fixer (`0.3.6.34`) and Corrupted Kingdoms (`0.22.1`) pass the native verifier and exact-version checks without launching either game; their copied files remain under the ignored `work/real-game-fixtures` directory.
+- The desktop UI now exposes the opt-in hidden game-window setting and the loader catalog is ready for the final visual/UI check. No real game process has been started in this environment.
 - The staging-smoke harness was exercised against a compiled local API on September 17, 2026: health/readiness, login/refresh, exact-version selection, installation registration, one-time provider grant, replay rejection, terminal provider-token revocation, protected metrics, and request correlation all passed.
 - Added a manual Windows GitHub Actions staging-smoke workflow and an API `/ready` Compose healthcheck; these are executable deployment plumbing, not live staging evidence.
 - Staging smoke now forwards the authoritative adapter release digest required by production launch negotiation.
@@ -248,7 +253,7 @@ Latest local verification:
 - On September 17, 2026, local Docker Desktop staging was brought up after enabling WSL 2 and Virtual Machine Platform. PostgreSQL 16, MinIO, and the production API container reached healthy/readiness state.
 - The local staging smoke caught and fixed two persistent-environment defects: the authoritative subscription query now selects `tier`, and local MinIO no longer receives an incompatible server-side SSE header when application-level AES-GCM key wrapping is configured.
 - Local staging catalog/release data was exercised end-to-end: a publisher created and uploaded an encrypted exact-version release, submitted it for review, and a separate super-admin approved and published it. The staging smoke then passed health/readiness, login/refresh, exact-version selection, installation registration, one-time provider grant, replay rejection, terminal provider-token revocation, protected metrics, and request correlation.
-- Latest full workspace verification completed on September 17, 2026: 34 Vitest files/176 tests, typecheck, all workspace builds, `git diff --check`, Rust fmt/check, and 15 native Rust tests passed. Subsequent targeted artifact/auth/provider checks and the 15-test native Named Pipe suite also pass.
+- Latest full workspace verification completed on September 17, 2026: 34 Vitest files/180 tests, typecheck, all workspace builds, `git diff --check`, Rust fmt/check, and 16 native Rust tests passed (one authorized-real-copy test is ignored by default and passes when explicitly enabled).
 - Tauri release packaging was rerun after the latest native changes and again produced the Windows executable, MSI, and NSIS bundles using only a test-only public-key environment value.
 
 The repository has a Windows CI workflow at `.github/workflows/quality.yml`.
@@ -270,7 +275,8 @@ These are not proven by local mock/in-memory tests:
 5. Real Windows Ren'Py process test with a representative packaged game.
 6. Crash/heartbeat/provider shutdown failure-injection tests on Windows.
 7. Deployment monitoring and alerting for outbox, billing reconciliation, housekeeping, database, and storage.
-8. Visual, accessibility, and final localization QA.
+8. Final visual, accessibility, and localization QA of the loader UI.
+9. Real Windows Ren'Py process/hidden-window launch QA, if the product owner later wants to validate the actual game process rather than only the loader UI.
 
 The current environment does not provide Docker, `psql`, or a live PostgreSQL/S3 service. Do not claim those gates are complete without staging evidence.
 
