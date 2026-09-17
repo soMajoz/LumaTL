@@ -12,6 +12,7 @@ type ReleaseArchive = { id: string; release_id: string; archived_by: string; arc
 type AdminUser = { roles: string[] };
 type PartnerScope = { game_id: string; role: "translator" | "publisher" | "reviewer" };
 type PartnerUser = { id: string; email: string; roles: string[]; assigned_game_ids: string[]; title_scopes: PartnerScope[]; subscription_tier: string; subscription_status: string };
+type GameSource = { id: string; game_id: string; type: string; display_name: string; url: string; description?: string; added_by: string; status: string; verified_at?: string };
 
 const apiBase = process.env.NEXT_PUBLIC_LUMATL_API_URL ?? "http://127.0.0.1:4317";
 
@@ -51,11 +52,14 @@ export default function Admin() {
   const [games, setGames] = useState<CatalogGame[]>([]);
   const [archives, setArchives] = useState<ReleaseArchive[]>([]);
   const [partners, setPartners] = useState<PartnerUser[]>([]);
+  const [sources, setSources] = useState<GameSource[]>([]);
   const [identityDrafts, setIdentityDrafts] = useState<Record<string, { executables: string; files: string }>>({});
   const [partnerFormOpen, setPartnerFormOpen] = useState(false);
   const [partnerForm, setPartnerForm] = useState({ email: "", password: "", role: "publisher", tier: "vip" });
   const [packageFormOpen, setPackageFormOpen] = useState(false);
   const [packageForm, setPackageForm] = useState({ game_id: "", game_version: "", translation_version: "", package_id: "", tier: "vip", manifest: "", ciphertext_base64: "", data_key_base64: "" });
+  const [sourceFormOpen, setSourceFormOpen] = useState(false);
+  const [sourceForm, setSourceForm] = useState({ game_id: "", type: "project", display_name: "", url: "", description: "" });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -67,7 +71,7 @@ export default function Admin() {
     try {
       const me = await request<AdminUser>("/me", accessToken);
       const elevated = me.roles.includes("admin") || me.roles.includes("super_admin");
-      const [releaseData, approvalData, reportData, notificationData, catalogData, archiveData, userData] = await Promise.all([
+      const [releaseData, approvalData, reportData, notificationData, catalogData, archiveData, userData, sourceData] = await Promise.all([
         request<{ releases: Release[] }>("/releases", accessToken),
         request<{ approval_requests: ApprovalRequest[] }>("/approval-requests", accessToken),
         request<{ bug_reports: BugReport[] }>("/admin/bug-reports", accessToken),
@@ -75,6 +79,7 @@ export default function Admin() {
         request<{ games: CatalogGame[] }>(elevated ? "/admin/catalog" : "/staff/catalog", accessToken),
         elevated ? request<{ archives: ReleaseArchive[] }>("/release-archives", accessToken) : Promise.resolve({ archives: [] as ReleaseArchive[] }),
         elevated ? request<{ users: PartnerUser[] }>("/admin/users", accessToken) : Promise.resolve({ users: [] as PartnerUser[] }),
+        request<{ sources: GameSource[] }>(elevated ? "/admin/sources" : "/staff/sources", accessToken),
       ]);
       setUser(me);
       setReleases(releaseData.releases);
@@ -91,6 +96,8 @@ export default function Admin() {
       ])));
       setArchives(archiveData.archives);
       setPartners(userData.users);
+      setSources(sourceData.sources);
+      setSourceForm((current) => ({ ...current, game_id: current.game_id || catalogData.games[0]?.id || "" }));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not load control room.");
     } finally {
@@ -214,6 +221,38 @@ export default function Admin() {
       setError(reason instanceof Error ? reason.message : "Identity rules could not be saved.");
     }
   };
+  const createSourceProposal = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!token || !sourceForm.game_id) return;
+    try {
+      await request(`/games/${encodeURIComponent(sourceForm.game_id)}/sources`, token, {
+        method: "POST",
+        body: JSON.stringify({
+          type: sourceForm.type,
+          display_name: sourceForm.display_name,
+          url: sourceForm.url,
+          description: sourceForm.description || undefined,
+        }),
+      });
+      setSourceForm((current) => ({ ...current, display_name: "", url: "", description: "" }));
+      setSourceFormOpen(false);
+      await reload();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Source proposal failed.");
+    }
+  };
+  const changeSourceStatus = async (source: GameSource, status: "approved" | "rejected" | "archived") => {
+    if (!token || !elevated) return;
+    try {
+      await request(`/sources/${encodeURIComponent(source.id)}/status`, token, {
+        method: "PATCH",
+        body: JSON.stringify({ status }),
+      });
+      await reload();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Source status could not be changed.");
+    }
+  };
 
   const pendingApprovals = useMemo(() => approvals.filter((approval) => approval.status === "pending"), [approvals]);
   const gameName = (gameId: string) => games.find((game) => game.id === gameId)?.title ?? gameId;
@@ -259,6 +298,10 @@ export default function Admin() {
           </section>
           <section className="approval-section"><div className="table-heading"><div><h3>Pending approval requests</h3><span>Publisher actions require an independent admin decision</span></div><FileCheck2 size={18} /></div>
             {pendingApprovals.length ? pendingApprovals.map((approval) => <div className="approval-row" key={approval.id}><span><b>{approval.kind.replaceAll("_", " ")}</b><small>{gameName(approval.game_id)} · requested by {approval.requested_by}</small></span><div>{elevated ? <><button className="approve-button" onClick={() => void decide(approval, "approve")}><Check size={13} />Approve</button><button className="reject-button" onClick={() => void decide(approval, "reject")}><X size={13} />Reject</button></> : <span className="date">Waiting for independent admin</span>}</div></div>) : <p className="empty-state">No pending requests. Every destructive action remains recoverable in the archive.</p>}
+          </section>
+          <section className="approval-section"><div className="table-heading"><div><h3>Game sources</h3><span>Legitimate store, developer, publisher and project links require approval before launcher visibility</span></div><div><BookOpen size={18} />{(elevated || user.roles.includes("publisher") || user.roles.includes("translator")) && <button className="filter-button" onClick={() => setSourceFormOpen((open) => !open)}><Plus size={12} />Source</button>}</div></div>
+            {sourceFormOpen && <form className="source-form" onSubmit={createSourceProposal}><select required value={sourceForm.game_id} onChange={(event) => setSourceForm({ ...sourceForm, game_id: event.target.value })}><option value="">Select title</option>{games.map((game) => <option key={game.id} value={game.id}>{game.title}</option>)}</select><select value={sourceForm.type} onChange={(event) => setSourceForm({ ...sourceForm, type: event.target.value })}><option value="official_store">Official store</option><option value="developer">Developer</option><option value="publisher">Publisher</option><option value="project">Translation project</option><option value="other">Other</option></select><input required value={sourceForm.display_name} onChange={(event) => setSourceForm({ ...sourceForm, display_name: event.target.value })} placeholder="Display name" /><input required type="url" value={sourceForm.url} onChange={(event) => setSourceForm({ ...sourceForm, url: event.target.value })} placeholder="https://..." /><input value={sourceForm.description} onChange={(event) => setSourceForm({ ...sourceForm, description: event.target.value })} placeholder="Short description (optional)" /><button className="create-button" type="submit">Propose source</button></form>}
+            {sources.length ? sources.map((source) => <div className="approval-row" key={source.id}><span><b>{source.display_name}</b><small>{gameName(source.game_id)} · {source.type.replaceAll("_", " ")} · {source.status} · by {source.added_by}</small><a className="source-url" href={source.url} target="_blank" rel="noreferrer">{source.url}</a></span><div>{source.status === "pending" && <span className="date">Awaiting review</span>}{elevated && source.status !== "approved" && <button className="approve-button" onClick={() => void changeSourceStatus(source, "approved")}><Check size={13} />Approve</button>}{elevated && source.status === "approved" && <button className="reject-button" onClick={() => void changeSourceStatus(source, "archived")}><Archive size={13} />Archive</button>}{elevated && source.status === "pending" && <button className="reject-button" onClick={() => void changeSourceStatus(source, "rejected")}><X size={13} />Reject</button>}</div></div>) : <p className="empty-state">No source proposals for visible titles.</p>}
           </section>
           <section className="approval-section"><div className="table-heading"><div><h3>Title operations</h3><span>Bug reports and routed translator notifications</span></div><Users size={18} /></div>
             {bugReports.slice(0, 8).map((report) => <div className="approval-row" key={report.id}><span><b>{report.title}</b><small>{gameName(report.game_id)} · game version {report.game_version} · {report.status}</small></span><span className="date">{new Date(report.created_at).toLocaleDateString()}</span></div>)}

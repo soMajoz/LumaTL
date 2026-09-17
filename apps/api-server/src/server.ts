@@ -1262,6 +1262,27 @@ app.get("/games/:id/sources", async (request, reply) => {
   if (!catalogStore.games.has(gameId)) return reply.code(404).send({ error: "game not found" });
   return { game_id: gameId, sources: [...supportStore.sources.values()].filter((source) => source.game_id === gameId && source.status === "approved") };
 });
+app.get("/admin/sources", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  const elevated = auth.user.roles.includes("admin") || auth.user.roles.includes("super_admin") || auth.user.roles.includes("moderator");
+  const assigned = new Set(auth.user.assigned_game_ids);
+  const staff = auth.user.roles.some((role) => ["translator", "publisher", "reviewer"].includes(role));
+  if (!elevated && !staff) return reply.code(403).send({ error: "source_visibility_denied" });
+  return {
+    sources: [...supportStore.sources.values()].filter((source) => elevated || assigned.has(source.game_id)),
+  };
+});
+app.get("/staff/sources", async (request, reply) => {
+  const auth = authenticatedRequest(request);
+  if (!auth) return reply.code(401).send({ error: "authentication_required" });
+  const staff = auth.user.roles.some((role) => ["translator", "publisher", "reviewer"].includes(role));
+  if (!staff) return reply.code(403).send({ error: "staff_role_required" });
+  const assigned = new Set(auth.user.assigned_game_ids);
+  return {
+    sources: [...supportStore.sources.values()].filter((source) => assigned.has(source.game_id)),
+  };
+});
 app.post("/games/:id/sources", async (request, reply) => {
   const auth = authenticatedRequest(request);
   if (!auth) return reply.code(401).send({ error: "authentication_required" });

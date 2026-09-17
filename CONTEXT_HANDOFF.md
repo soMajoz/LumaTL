@@ -179,7 +179,7 @@ POST /chat/threads/:id/messages
 
 Latest local verification:
 
-- `pnpm test`: 33 test files, 122 tests passed.
+- `pnpm test`: 33 test files, 121 tests passed.
 - Current post-checkpoint target includes strict API/shared input validation, exact-installation launch enforcement, translator source proposals, multi-category catalog hydration, explicit launcher candidate confirmation, provider URL/path hardening, and staging smoke installation registration.
 - `pnpm typecheck`: passed.
 - `pnpm build`: API, admin panel, website, desktop, package-builder, and Ren'Py inspector passed.

@@ -66,10 +66,25 @@ describe("catalog, sources, reports, and chat API", () => {
     expect(proposed.statusCode).toBe(201);
     expect(proposed.json().source.status).toBe("pending");
 
+    const publisherSources = await app.inject({
+      method: "GET",
+      url: "/staff/sources",
+      headers: { authorization: `Bearer ${publisher.access_token}` },
+    });
+    expect(publisherSources.statusCode).toBe(200);
+    expect(publisherSources.json().sources).toEqual(expect.arrayContaining([expect.objectContaining({ id: proposed.json().source.id, status: "pending" })]));
+
     const hidden = await app.inject({ method: "GET", url: "/games/game-aurora/sources" });
     expect(hidden.json().sources).not.toEqual(expect.arrayContaining([expect.objectContaining({ display_name: "Publisher page" })]));
 
     const admin = await login("admin@lumatl.local", "admin-password", "admin-source-device");
+    const adminSources = await app.inject({
+      method: "GET",
+      url: "/admin/sources",
+      headers: { authorization: `Bearer ${admin.access_token}` },
+    });
+    expect(adminSources.statusCode).toBe(200);
+    expect(adminSources.json().sources).toEqual(expect.arrayContaining([expect.objectContaining({ id: proposed.json().source.id, status: "pending" })]));
     const approved = await app.inject({
       method: "PATCH",
       url: `/sources/${proposed.json().source.id}/status`,
