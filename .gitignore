@@ -29,3 +29,6 @@ Thumbs.db
 # Local tool memory and release manifests generated on this machine
 .ecc/
 downloads/
+
+# Local generated output
+artifacts/
