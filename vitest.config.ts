@@ -8,5 +8,8 @@ export default defineConfig({
       "@lumatl/renpy-adapter": resolve(__dirname, "packages/renpy-adapter/src/index.ts"),
     },
   },
-  test: { environment: "node" },
+  test: {
+    environment: "node",
+    exclude: ["**/node_modules/**", "**/.worktrees/**", "**/dist/**", "**/.next/**", "**/target/**"],
+  },
 });

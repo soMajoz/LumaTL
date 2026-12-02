@@ -44,6 +44,49 @@ describe("API request input validation", () => {
     expect(malformedRefresh.statusCode).toBe(400);
   });
 
+  it("rejects unauthenticated oversized requests before parsing while allowing the artifact upload limit", async () => {
+    const oversizedBody = `{"padding":"${"x".repeat(1024 * 1024)}"}`;
+    const unauthenticatedUpload = await app.inject({
+      method: "POST",
+      url: "/releases/missing-release/artifact",
+      headers: { "content-type": "application/json" },
+      payload: oversizedBody,
+    });
+    expect(unauthenticatedUpload.statusCode).toBe(401);
+
+    const oversizedLogin = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      headers: { "content-type": "application/json" },
+      payload: oversizedBody,
+    });
+    expect(oversizedLogin.statusCode).toBe(413);
+
+    const publisherToken = await login("publisher@lumatl.local", "publisher-password", "large-artifact-upload-publisher");
+    const createdRelease = await app.inject({
+      method: "POST",
+      url: "/games/game-aurora/releases",
+      headers: { authorization: `Bearer ${publisherToken}` },
+      payload: {
+        compatibility: { kind: "exact", game_version: "3" },
+        translation_version: "large-upload-limit-qa",
+        package_id: `large-upload-limit-${Date.now()}`,
+        tier: "vip",
+      },
+    });
+    expect(createdRelease.statusCode).toBe(201);
+    const authorizedMalformedUpload = await app.inject({
+      method: "POST",
+      url: `/releases/${createdRelease.json().release.id}/artifact`,
+      headers: {
+        authorization: `Bearer ${publisherToken}`,
+        "content-type": "application/json",
+      },
+      payload: oversizedBody,
+    });
+    expect(authorizedMalformedUpload.statusCode).toBe(400);
+  });
+
   it("rejects malformed catalog and release payloads without throwing", async () => {
     const adminToken = await login("admin@lumatl.local", "admin-password", "input-validation-admin");
     const publisherToken = await login("publisher@lumatl.local", "publisher-password", "input-validation-publisher");
@@ -69,6 +112,14 @@ describe("API request input validation", () => {
       },
     });
     expect(game.statusCode).toBe(400);
+
+    const malformedMetadata = await app.inject({
+      method: "PATCH",
+      url: "/admin/games/game-aurora/metadata",
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { author: { name: "not text" }, description: "valid" },
+    });
+    expect(malformedMetadata.statusCode).toBe(400);
 
     const release = await app.inject({
       method: "POST",

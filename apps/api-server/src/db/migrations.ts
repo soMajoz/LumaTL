@@ -18,4 +18,12 @@ export const apiMigrations: readonly ApiMigration[] = [
   { id: "012_rate_limit_windows", file: "migrations/012_rate_limit_windows.sql" },
   { id: "013_bug_report_resolution", file: "migrations/013_bug_report_resolution.sql" },
   { id: "014_provider_token_retention", file: "migrations/014_provider_token_retention.sql" },
+  { id: "015_catalog_title_metadata", file: "migrations/015_catalog_title_metadata.sql" },
+  { id: "016_auth_email_verification", file: "migrations/016_auth_email_verification.sql" },
+  { id: "017_game_activity_aggregates", file: "migrations/017_game_activity_aggregates.sql" },
+  { id: "018_bug_report_attachments", file: "migrations/018_bug_report_attachments.sql" },
+  { id: "019_game_download_sources", file: "migrations/019_game_download_sources.sql" },
+  { id: "020_support_ticket_workflow", file: "migrations/020_support_ticket_workflow.sql" },
+  { id: "021_user_profile_avatar", file: "migrations/021_user_profile_avatar.sql" },
+  { id: "022_game_artwork", file: "migrations/022_game_artwork.sql" },
 ];

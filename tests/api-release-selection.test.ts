@@ -26,6 +26,16 @@ describe("demo API release selection", () => {
     expect(response.body).toContain("lumatl_http_requests_total");
   });
 
+  it("accepts the standard bearer credential used by Prometheus scrape jobs", async () => {
+    const response = await app.inject({
+      method: "GET",
+      url: "/metrics",
+      headers: { authorization: "Bearer development-metrics-token" },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toContain("lumatl_process_uptime_seconds");
+  });
+
   it("resolves the latest published release for version 3", () => {
     const result = resolveGameRelease("game-aurora", "3", undefined, "vip");
 
@@ -40,14 +50,41 @@ describe("demo API release selection", () => {
     });
   });
 
-  it("returns the selected release through the HTTP endpoint", async () => {
-    const response = await app.inject({
+  it("returns only a release entitled to the requesting account through HTTP", async () => {
+    const guestResponse = await app.inject({
       method: "GET",
       url: "/games/game-aurora/translation?version=3",
     });
 
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
+    expect(guestResponse.statusCode).toBe(200);
+    expect(guestResponse.json()).toMatchObject({
+      game_id: "game-aurora",
+      game_version: "3",
+      selection: {
+        reason: "no_entitled_release",
+        release: null,
+      },
+    });
+
+    const login = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: "demo@lumatl.local",
+        password: "demo-password",
+        device_name: "Release selection QA",
+        device_fingerprint: "release-selection-qa-device",
+      },
+    });
+    expect(login.statusCode).toBe(200);
+
+    const vipResponse = await app.inject({
+      method: "GET",
+      url: "/games/game-aurora/translation?version=3",
+      headers: { authorization: `Bearer ${login.json().access_token}` },
+    });
+    expect(vipResponse.statusCode).toBe(200);
+    expect(vipResponse.json()).toMatchObject({
       game_id: "game-aurora",
       game_version: "3",
       selection: {
@@ -109,5 +146,32 @@ describe("signed loader updates", () => {
     expect(tampered.statusCode).toBe(503);
     delete process.env.LUMATL_LOADER_UPDATE_MANIFEST;
     delete process.env.LUMATL_LOADER_UPDATE_PUBLIC_KEY;
+  });
+
+  it("publishes site news and only signed launcher release notes in the public feed", async () => {
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const manifest = signLoaderUpdateManifest({
+      channel: "stable",
+      version: "0.6.0",
+      min_supported_version: "0.1.1",
+      download_url: "https://updates.example/lumatl-0.6.0.msi",
+      sha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      published_at: "2026-10-29T16:10:00.000Z",
+      release_summary: "Добавлены автообновление и лента релизов.",
+      release_notes: ["Проверка запускается при старте.", "Установщик перезапускает Лаунчер."],
+    }, privateKey.export({ type: "pkcs8", format: "pem" }).toString());
+    process.env.LUMATL_LOADER_UPDATE_MANIFEST = JSON.stringify(manifest);
+    process.env.LUMATL_LOADER_UPDATE_PUBLIC_KEY = publicKey.export({ type: "spki", format: "pem" }).toString();
+    try {
+      const response = await app.inject({ method: "GET", url: "/updates/news" });
+      expect(response.statusCode).toBe(200);
+      expect(response.json().updates).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: "website-0.2.6", product: "website", version: "0.2.6", summary: expect.any(String) }),
+        expect.objectContaining({ id: "launcher-0.6.0", product: "launcher", version: "0.6.0", changes: manifest.release_notes }),
+      ]));
+    } finally {
+      delete process.env.LUMATL_LOADER_UPDATE_MANIFEST;
+      delete process.env.LUMATL_LOADER_UPDATE_PUBLIC_KEY;
+    }
   });
 });

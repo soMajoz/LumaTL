@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { closeLaunchSessionWithJournal, insertLaunchJournal, recordActiveLaunchEvent, upsertInstallation, type InstallationRepositoryClient } from "../apps/api-server/src/db/installation-repository";
+import { closeLaunchSessionWithJournal, insertLaunchJournal, loadGameActivityStats, recordActiveLaunchEvent, upsertInstallation, type InstallationRepositoryClient } from "../apps/api-server/src/db/installation-repository";
 
 describe("installation and launch journal repository", () => {
   it("writes verified installation state and journal stages with parameters", async () => {
@@ -110,5 +110,31 @@ describe("installation and launch journal repository", () => {
 
     expect(writes).toContain("ROLLBACK");
     expect(writes).not.toContain("COMMIT");
+  });
+
+  it("maps privacy-safe per-game activity aggregates", async () => {
+    const client: InstallationRepositoryClient = {
+      async query() {
+        return {
+          rows: [{
+            game_id: "game-aurora",
+            unique_players: 3,
+            total_opens: 7,
+            playtime_seconds: 3661,
+            user_opens: 2,
+            user_playtime_seconds: 1800,
+          }],
+        };
+      },
+    };
+
+    await expect(loadGameActivityStats(client, "game-aurora", "user-1")).resolves.toEqual({
+      game_id: "game-aurora",
+      unique_players: 3,
+      total_opens: 7,
+      playtime_seconds: 3661,
+      user_opens: 2,
+      user_playtime_seconds: 1800,
+    });
   });
 });

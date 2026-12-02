@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "smoke": "node dist/index.js"
+    "smoke": "node dist/index.js",
+    "smoke:public": "node dist/index.js --public"
   }
 }

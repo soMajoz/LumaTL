@@ -11,6 +11,27 @@ export type AuditEventInput = {
   details: Record<string, unknown>;
 };
 
+export type AuditEventRecord = AuditEventInput & { created_at: string };
+
+export async function loadRecentAuditEvents(client: AuditRepositoryClient, limit: number): Promise<AuditEventRecord[]> {
+  const result = await client.query(
+    `SELECT id, actor_id, event_type, target_type, target_id, details, created_at
+       FROM audit_events
+      ORDER BY created_at DESC, id DESC
+      LIMIT $1`,
+    [limit],
+  );
+  return result.rows.map((row) => ({
+    id: String(row.id),
+    actor_id: row.actor_id === null ? null : String(row.actor_id),
+    event_type: String(row.event_type),
+    target_type: String(row.target_type),
+    target_id: String(row.target_id),
+    details: (row.details ?? {}) as Record<string, unknown>,
+    created_at: new Date(String(row.created_at)).toISOString(),
+  }));
+}
+
 export async function insertAuditEvent(client: AuditRepositoryClient, event: AuditEventInput): Promise<void> {
   await client.query(
     `INSERT INTO audit_events (id, actor_id, event_type, target_type, target_id, details)

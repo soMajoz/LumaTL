@@ -1,4 +1,7 @@
+/// <reference types="vite/client" />
+
 import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 import type {
   AuthenticatedUser,
   BugReport,
@@ -10,13 +13,30 @@ import type {
   GameIdentityRules,
   GameSource,
   GameSummary,
+  GameActivityStats,
   LoaderUpdateManifest,
+  ProductUpdateNews,
   LaunchSession,
+  ProfileAvatarId,
   ReleaseSelection,
   SubscriptionTier,
 } from "@lumatl/shared-types";
+import { resolveApiBase } from "./api-config";
 
-const apiBase = (import.meta.env.VITE_LUMATL_API_URL as string | undefined) ?? "http://127.0.0.1:4317";
+const apiBase = resolveApiBase(
+  (import.meta.env.VITE_LUMATL_API_URL as string | undefined) ?? "https://api.lumatl.ru",
+  import.meta.env.DEV,
+);
+
+export function artworkAssetUrl(path: string): string {
+  const match = path.match(/^\/games\/([^/?#]+)\/artwork\/(?:shared|spotlight|website|card|portrait)\?v=[a-f0-9]{64}$/i);
+  if (!match) return "";
+  try {
+    const gameId = decodeURIComponent(match[1]);
+    if (!gameId || gameId === "." || gameId === ".." || gameId.includes("/") || gameId.includes("\\")) return "";
+  } catch { return ""; }
+  return `${apiBase}${path}`;
+}
 
 export type TaxonomyResponse = {
   categories: GameCategory[];
@@ -28,7 +48,7 @@ export type LoaderUpdateResponse = {
   update: LoaderUpdateManifest | null;
 };
 
-export type NativeLoaderUpdateCheck = LoaderUpdateResponse;
+export type NativeLoaderUpdateCheck = LoaderUpdateResponse & { automatic_install_blocked?: boolean };
 
 export type RuntimeInfo = {
   launcher_version: string;
@@ -68,13 +88,50 @@ export type LoginResponse = {
   device: DeviceRecord;
 };
 
+export type LauncherAccountCabinet = {
+  profile: {
+    id: string;
+    email: string;
+    email_verified: boolean;
+    device_id: string;
+    roles?: readonly string[];
+  };
+  subscription: {
+    tier: string;
+    status: string;
+    ends_at: string | null;
+  };
+  devices: Array<{
+    id: string;
+    name: string;
+    status: string;
+    first_seen_at: string;
+    last_seen_at: string;
+  }>;
+  installations: Array<{
+    id: string;
+    game: string;
+    version: string;
+    status: string;
+    device: string;
+    last_verified_at: string;
+  }>;
+  catalog: Array<{
+    id: string;
+    title: string;
+    author: string;
+    description: string;
+    tier: string;
+  }>;
+  activity: GameActivityStats[];
+};
+
 export type ChatSpaceSummary = { space: ChatSpace; permissions: { can_read: boolean; can_write: boolean; can_moderate: boolean } };
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const requestOptions = {
-    ...options,
-    headers: { "content-type": "application/json", ...(options.headers ?? {}) },
-  };
+  const headers = new Headers(options.headers);
+  if (!(options.body instanceof FormData) && !headers.has("content-type")) headers.set("content-type", "application/json");
+  const requestOptions: RequestInit = { ...options, headers };
   let response = await fetch(`${apiBase}${path}`, requestOptions);
   if (response.status === 401 && path !== "/auth/refresh") {
     const refreshToken = localStorage.getItem("lumatl.refresh_token");
@@ -97,12 +154,37 @@ export async function loadCatalog(): Promise<GameSummary[]> {
   return (await request<{ games: GameSummary[] }>("/catalog")).games;
 }
 
+export async function loadPublicCatalog(): Promise<GameSummary[]> {
+  return (await request<{ games: GameSummary[] }>("/catalog/public")).games;
+}
+
 export async function loadTaxonomy(): Promise<TaxonomyResponse> {
   return request<TaxonomyResponse>("/catalog/taxonomy");
 }
 
 export async function loadLoaderUpdate(): Promise<LoaderUpdateResponse> {
   return request<LoaderUpdateResponse>("/updates/loader");
+}
+
+export async function loadProductUpdateNews(): Promise<ProductUpdateNews[]> {
+  return (await request<{ updates: ProductUpdateNews[] }>("/updates/news")).updates;
+}
+
+export async function checkServerReadiness(): Promise<boolean> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch(`${apiBase}/ready`, {
+      method: "GET",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    return response.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 export async function checkLoaderUpdateNative(): Promise<NativeLoaderUpdateCheck> {
@@ -150,6 +232,37 @@ export async function loadCurrentUser(): Promise<AuthenticatedUser> {
   const token = localStorage.getItem("lumatl.access_token");
   if (!token) throw new Error("authentication_required");
   return request<AuthenticatedUser>("/me", { headers: { authorization: `Bearer ${token}` } });
+}
+
+export async function updateProfileAvatar(avatarId: ProfileAvatarId | null): Promise<ProfileAvatarId | null> {
+  const token = localStorage.getItem("lumatl.access_token");
+  if (!token) throw new Error("authentication_required");
+  const response = await request<{ profile_avatar_id: ProfileAvatarId | null }>("/me/profile", {
+    method: "PATCH",
+    headers: { authorization: `Bearer ${token}` },
+    body: JSON.stringify({ avatar_id: avatarId }),
+  });
+  return response.profile_avatar_id;
+}
+
+export async function minimizeLauncherToTray(): Promise<void> {
+  await invoke("minimize_to_tray");
+}
+
+export async function loadAccountCabinet(): Promise<LauncherAccountCabinet> {
+  const token = localStorage.getItem("lumatl.access_token");
+  if (!token) throw new Error("authentication_required");
+  return request<LauncherAccountCabinet>("/me/cabinet", { headers: { authorization: `Bearer ${token}` } });
+}
+
+export async function revokeAccountDevice(deviceId: string): Promise<void> {
+  const token = localStorage.getItem("lumatl.access_token");
+  if (!token) throw new Error("authentication_required");
+  await request<{ ok: boolean }>("/auth/device/revoke", {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}` },
+    body: JSON.stringify({ device_id: deviceId }),
+  });
 }
 
 export async function logout(): Promise<void> {
@@ -251,20 +364,21 @@ export async function startProvider(gameId: string, launchSessionId: string, gam
   });
 }
 
-export async function submitBugReport(input: { gameId: string; gameVersion: string; releaseId?: string; title: string; description: string; diagnosticConsent: boolean }): Promise<BugReport> {
+export async function submitBugReport(input: { gameId: string; gameVersion: string; releaseId?: string; title: string; description: string; diagnosticConsent: boolean; attachments?: File[] }): Promise<BugReport> {
   const token = localStorage.getItem("lumatl.access_token");
   if (!token) throw new Error("authentication_required");
+  const body = new FormData();
+  body.append("game_id", input.gameId);
+  body.append("game_version", input.gameVersion);
+  if (input.releaseId) body.append("release_id", input.releaseId);
+  body.append("title", input.title);
+  body.append("description", input.description);
+  body.append("diagnostic_consent", String(input.diagnosticConsent));
+  for (const file of input.attachments ?? []) body.append("attachments", file, file.name);
   return (await request<{ report: BugReport }>("/bug-reports", {
     method: "POST",
     headers: { authorization: `Bearer ${token}` },
-    body: JSON.stringify({
-      game_id: input.gameId,
-      game_version: input.gameVersion,
-      release_id: input.releaseId,
-      title: input.title,
-      description: input.description,
-      diagnostic_consent: input.diagnosticConsent,
-    }),
+    body,
   })).report;
 }
 
@@ -300,11 +414,15 @@ export async function sendChatMessage(threadId: string, body: string): Promise<C
 }
 
 export async function discoverGameCandidates(knownPaths: string[] = []): Promise<NativeCandidate[]> {
-  try {
-    return await invoke<NativeCandidate[]>("discover_game_candidates", { knownPaths });
-  } catch {
-    return [];
-  }
+  return invoke<NativeCandidate[]>("discover_game_candidates", { knownPaths });
+}
+
+export async function selectGameFolder(): Promise<string | null> {
+  return open({
+    directory: true,
+    multiple: false,
+    title: "Выберите папку с игрой",
+  });
 }
 
 export async function verifyGameFolder(path: string, expectedVersion?: string, identityRules?: GameIdentityRules): Promise<NativeVerification> {
@@ -327,4 +445,8 @@ export async function getDeviceFingerprint(): Promise<string> {
     localStorage.setItem(key, created);
     return created;
   }
+}
+
+export async function getDeviceName(): Promise<string> {
+  return "Лаунчер · Windows";
 }

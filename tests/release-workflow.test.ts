@@ -72,6 +72,36 @@ describe("release approval policy", () => {
       requireMetadata: true,
     })).toEqual({ ok: false, error: "provider_protocol_mismatch" });
   });
+
+  it("keeps the previous bootstrap release compatible during launcher rollout", () => {
+    const previousDigest = "e".repeat(64);
+    const originalDigest = process.env.LUMATL_RENPY_ADAPTER_PREVIOUS_RELEASE_SHA256;
+    process.env.LUMATL_RENPY_ADAPTER_PREVIOUS_RELEASE_SHA256 = previousDigest;
+    try {
+      const adapter = {
+        adapter_id: "renpy-memory-provider",
+        engine: "renpy" as const,
+        adapter_version: "1.0.0",
+        min_launcher_version: "0.1.0",
+        provider_protocol: 1,
+        launch_strategy: "renpy_bootstrap_named_pipe" as const,
+        signed_release_sha256: "b".repeat(64),
+        status: "active" as const,
+      };
+      expect(negotiateAdapterCompatibility({
+        adapter,
+        launcher_version: "0.1.10",
+        adapter_id: adapter.adapter_id,
+        adapter_version: adapter.adapter_version,
+        adapter_release_sha256: previousDigest,
+        provider_protocol: adapter.provider_protocol,
+        requireMetadata: true,
+      })).toEqual({ ok: true, launcher_version: "0.1.10" });
+    } finally {
+      if (originalDigest === undefined) delete process.env.LUMATL_RENPY_ADAPTER_PREVIOUS_RELEASE_SHA256;
+      else process.env.LUMATL_RENPY_ADAPTER_PREVIOUS_RELEASE_SHA256 = originalDigest;
+    }
+  });
   it("allows an assigned publisher to submit a draft for review", () => {
     expect(authorizeReleaseAction({
       action: "submit_for_review",

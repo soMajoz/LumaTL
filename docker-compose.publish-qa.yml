@@ -1,0 +1,10 @@
+# Private QA overlay: explicitly disable account creation and keep the public
+# Caddy edge inactive. No host ports are published by the added web services.
+services:
+  api:
+    environment:
+      LUMATL_PUBLIC_REGISTRATION_ENABLED: "false"
+
+  caddy:
+    profiles:
+      - public-edge

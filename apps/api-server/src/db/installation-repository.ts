@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { GameInstallation, LaunchJournalEntry } from "@lumatl/shared-types";
+import type { GameActivityStats, GameInstallation, LaunchJournalEntry } from "@lumatl/shared-types";
 import { withTransaction, type TransactionClient } from "./transaction.js";
 
 export type InstallationRepositoryClient = {
@@ -39,6 +39,53 @@ export async function loadInstallations(client: InstallationRepositoryClient, us
     created_at: new Date(String(row.created_at)).toISOString(),
     updated_at: new Date(String(row.updated_at)).toISOString(),
   }));
+}
+
+export async function loadGameActivityStats(client: InstallationRepositoryClient, gameId: string, userId: string): Promise<GameActivityStats | null> {
+  const result = await client.query(
+    `WITH session_times AS (
+       SELECT
+         s.game_id,
+         s.user_id,
+         s.id AS launch_session_id,
+         MIN(j.created_at) FILTER (WHERE j.stage = 'game_started') AS started_at,
+         MAX(j.created_at) FILTER (WHERE j.stage IN ('heartbeat', 'game_exited')) AS last_active_at
+       FROM launch_sessions s
+       JOIN launch_journal j ON j.launch_session_id = s.id
+       WHERE s.game_id = $1
+       GROUP BY s.game_id, s.user_id, s.id
+     )
+     SELECT
+       game_id,
+       COUNT(DISTINCT user_id) FILTER (WHERE started_at IS NOT NULL)::int AS unique_players,
+       COUNT(*) FILTER (WHERE started_at IS NOT NULL)::int AS total_opens,
+       COALESCE(SUM(
+         CASE
+           WHEN started_at IS NULL OR last_active_at IS NULL THEN 0
+           ELSE GREATEST(0, LEAST(EXTRACT(EPOCH FROM (last_active_at - started_at)), 86400))
+         END
+       ), 0)::int AS playtime_seconds,
+       COUNT(*) FILTER (WHERE user_id = $2 AND started_at IS NOT NULL)::int AS user_opens,
+       COALESCE(SUM(
+         CASE
+           WHEN user_id <> $2 OR started_at IS NULL OR last_active_at IS NULL THEN 0
+           ELSE GREATEST(0, LEAST(EXTRACT(EPOCH FROM (last_active_at - started_at)), 86400))
+         END
+       ), 0)::int AS user_playtime_seconds
+     FROM session_times
+     GROUP BY game_id`,
+    [gameId, userId],
+  );
+  const row = result.rows[0];
+  if (!row) return null;
+  return {
+    game_id: String(row.game_id),
+    unique_players: Number(row.unique_players ?? 0),
+    total_opens: Number(row.total_opens ?? 0),
+    playtime_seconds: Number(row.playtime_seconds ?? 0),
+    user_opens: Number(row.user_opens ?? 0),
+    user_playtime_seconds: Number(row.user_playtime_seconds ?? 0),
+  };
 }
 
 export async function insertLaunchJournal(client: InstallationRepositoryClient, entry: LaunchJournalEntry): Promise<void> {

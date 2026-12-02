@@ -30,6 +30,7 @@ export class ArtifactAlreadyExistsError extends Error {
 export type ProviderArtifactExpectation = {
   package_id: string;
   game_id: string;
+  translation_version: string;
   engine: EngineId;
   tier: SubscriptionTier;
   required_game_version?: string;
@@ -186,7 +187,7 @@ export function createFileTranslationArtifactRepository(root: string, masterKey:
 }
 
 export function validateUploadedArtifact(input: {
-  release: { package_id: string; game_id: string; tier: string; compatibility: { kind: string; game_version?: string } };
+  release: { package_id: string; game_id: string; translation_version: string; tier: string; compatibility: { kind: string; game_version?: string } };
   manifest: TranslationPackageManifest;
   ciphertext: Buffer;
   dataKey: Buffer;
@@ -194,6 +195,7 @@ export function validateUploadedArtifact(input: {
   const errors: string[] = [];
   if (input.manifest.package_id !== input.release.package_id) errors.push("manifest package id does not match release");
   if (input.manifest.game_id !== input.release.game_id) errors.push("manifest game id does not match release");
+  if (input.manifest.package_version !== input.release.translation_version) errors.push("manifest package version does not match release translation version");
   if (input.manifest.tier !== input.release.tier) errors.push("manifest tier does not match release");
   if (input.manifest.engine !== "renpy") errors.push("unsupported manifest engine");
   if (input.release.compatibility.kind === "exact") {
@@ -229,6 +231,7 @@ export async function createProviderArtifact(
       const manifestMatches = record.package_id === expectation.package_id
         && record.manifest.package_id === expectation.package_id
         && record.manifest.game_id === expectation.game_id
+        && record.manifest.package_version === expectation.translation_version
         && record.manifest.engine === expectation.engine
         && record.manifest.tier === expectation.tier
         && (expectation.required_game_version === undefined

@@ -17,12 +17,14 @@ export async function bootstrapSuperAdmin(
   const tier = input.subscription_tier ?? "premium";
 
   await client.query(
-    `INSERT INTO users (id, email, password_hash, active)
-     VALUES ($1, $2, $3, TRUE)
-     ON CONFLICT (email) DO UPDATE SET password_hash = EXCLUDED.password_hash, active = TRUE, updated_at = NOW()`,
+    `INSERT INTO users (id, email, password_hash, active, email_verified_at)
+     VALUES ($1, $2, $3, TRUE, NOW())
+     ON CONFLICT (email) DO UPDATE SET password_hash = EXCLUDED.password_hash, active = TRUE,
+       email_verified_at = COALESCE(users.email_verified_at, NOW()),
+       auth_version = users.auth_version + 1, updated_at = NOW()`,
     [userId, email, passwordHash],
   );
-  const result = await client.query("SELECT id FROM users WHERE email = $1", [email]);
+  const result = await client.query("SELECT id FROM users WHERE LOWER(email) = LOWER($1)", [email]);
   const persistedUserId = String(result.rows[0]?.id ?? userId);
   await client.query(
     `INSERT INTO user_roles (user_id, role)

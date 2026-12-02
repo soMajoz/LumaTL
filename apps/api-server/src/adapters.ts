@@ -1,6 +1,6 @@
 import type { EngineAdapterDescriptor, EngineId } from "@lumatl/shared-types";
 
-export const currentLauncherVersion = "0.1.0";
+export const currentLauncherVersion = "0.8.1";
 const DEVELOPMENT_ADAPTER_RELEASE_SHA256 = "development-renpy-adapter-signature";
 
 export const engineAdapters: readonly EngineAdapterDescriptor[] = [
@@ -59,7 +59,10 @@ export function negotiateAdapterCompatibility(input: {
   }
   if (
     input.adapter_release_sha256
-    && input.adapter_release_sha256.trim().toLowerCase() !== input.adapter.signed_release_sha256.trim().toLowerCase()
+    && ![
+      input.adapter.signed_release_sha256.trim().toLowerCase(),
+      ...(process.env.LUMATL_RENPY_ADAPTER_PREVIOUS_RELEASE_SHA256 ?? "").split(",").map((digest) => digest.trim().toLowerCase()).filter(Boolean),
+    ].includes(input.adapter_release_sha256.trim().toLowerCase())
   ) {
     return { ok: false, error: "adapter_release_mismatch" };
   }

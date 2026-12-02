@@ -26,7 +26,26 @@ describe("release workflow migration", () => {
       { id: "012_rate_limit_windows", file: "migrations/012_rate_limit_windows.sql" },
       { id: "013_bug_report_resolution", file: "migrations/013_bug_report_resolution.sql" },
       { id: "014_provider_token_retention", file: "migrations/014_provider_token_retention.sql" },
+      { id: "015_catalog_title_metadata", file: "migrations/015_catalog_title_metadata.sql" },
+      { id: "016_auth_email_verification", file: "migrations/016_auth_email_verification.sql" },
+      { id: "017_game_activity_aggregates", file: "migrations/017_game_activity_aggregates.sql" },
+      { id: "018_bug_report_attachments", file: "migrations/018_bug_report_attachments.sql" },
+      { id: "019_game_download_sources", file: "migrations/019_game_download_sources.sql" },
+      { id: "020_support_ticket_workflow", file: "migrations/020_support_ticket_workflow.sql" },
     ]);
+  });
+
+  it("adds support categories, private messages, assignment and mail retries without dropping legacy data", () => {
+    const supportSql = readMigration("020_support_ticket_workflow.sql");
+    expect(supportSql).toContain("ADD COLUMN IF NOT EXISTS category");
+    expect(supportSql).toContain("UPDATE bug_reports");
+    expect(supportSql).toContain("ELSE 'other'");
+    expect(supportSql).toContain("CREATE TABLE IF NOT EXISTS bug_report_messages");
+    expect(supportSql).toContain("visibility IN ('public', 'internal')");
+    expect(supportSql).toContain("assigned_user_id");
+    expect(supportSql).toContain("archived_at");
+    expect(supportSql).toContain("email_status");
+    expect(supportSql).not.toMatch(/DROP\s+TABLE|TRUNCATE\s+TABLE/i);
   });
 
   it("defines release, compatibility, approval, and audit tables", () => {
@@ -83,6 +102,21 @@ describe("release workflow migration", () => {
     expect(catalogSql).toContain("ALTER TABLE games ADD COLUMN IF NOT EXISTS cover_url");
     expect(catalogSql).toContain("subscription_tier");
     expect(catalogSql).toContain("translation_version");
+  });
+
+  it("adds persistent title author and description fields", () => {
+    const titleMetadataSql = readMigration("015_catalog_title_metadata.sql");
+    expect(titleMetadataSql).toContain("ALTER TABLE games ADD COLUMN IF NOT EXISTS author");
+    expect(titleMetadataSql).toContain("ALTER TABLE games ADD COLUMN IF NOT EXISTS description");
+  });
+
+  it("adds hashed one-time email verification and password reset token storage", () => {
+    const authSql = readMigration("016_auth_email_verification.sql");
+    expect(authSql).toContain("email_verified_at");
+    expect(authSql).toContain("CREATE TABLE IF NOT EXISTS email_verification_tokens");
+    expect(authSql).toContain("CREATE TABLE IF NOT EXISTS password_reset_tokens");
+    expect(authSql).toContain("token_hash TEXT PRIMARY KEY");
+    expect(authSql).toContain("expires_at TIMESTAMPTZ NOT NULL");
   });
 
   it("keeps archived release snapshots separate and purge-auditable", () => {

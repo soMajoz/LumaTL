@@ -2,11 +2,23 @@ type JsonObject = Record<string, unknown>;
 
 export {};
 
-const apiBase = process.env.LUMATL_STAGING_API_URL?.replace(/\/+$/, "");
+const stagingApiOrigin = "https://api.lumatl.ru";
+const configuredApiUrl = process.env.LUMATL_STAGING_API_URL?.trim() || stagingApiOrigin;
+let apiBase: string;
+try {
+  const parsedApiUrl = new URL(configuredApiUrl);
+  if (parsedApiUrl.origin !== stagingApiOrigin || parsedApiUrl.pathname !== "/" || parsedApiUrl.search || parsedApiUrl.hash || parsedApiUrl.username || parsedApiUrl.password) {
+    throw new Error();
+  }
+  apiBase = parsedApiUrl.origin;
+} catch {
+  throw new Error(`LUMATL_STAGING_API_URL must be exactly ${stagingApiOrigin}`);
+}
 const email = process.env.LUMATL_STAGING_EMAIL;
 const password = process.env.LUMATL_STAGING_PASSWORD;
 const gameId = process.env.LUMATL_STAGING_GAME_ID;
 const gameVersion = process.env.LUMATL_STAGING_GAME_VERSION;
+const uncoveredGameVersion = process.env.LUMATL_STAGING_UNCOVERED_GAME_VERSION;
 const expectedReleaseId = process.env.LUMATL_STAGING_EXPECT_RELEASE_ID;
 const deviceFingerprint = process.env.LUMATL_STAGING_DEVICE_FINGERPRINT ?? `staging-smoke-${Date.now()}`;
 const metricsToken = process.env.LUMATL_STAGING_METRICS_TOKEN ?? process.env.LUMATL_METRICS_TOKEN;
@@ -20,7 +32,7 @@ function required(name: string, value: string | undefined): string {
 async function request<T>(path: string, options: RequestInit = {}): Promise<{ status: number; body: T; headers: Headers }> {
   const headers = new Headers(options.headers);
   if (options.body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/json");
-  const response = await fetch(`${required("LUMATL_STAGING_API_URL", apiBase)}${path}`, {
+  const response = await fetch(`${apiBase}${path}`, {
     ...options,
     headers,
   });
@@ -35,6 +47,21 @@ function assertStatus<T>(result: { status: number; body: T }, expected: number, 
   if (result.status !== expected) throw new Error(`${label}: expected HTTP ${expected}, received ${result.status}: ${JSON.stringify(result.body)}`);
   return result.body;
 }
+
+if (process.argv.includes("--public")) {
+  try {
+    const health = await request<JsonObject>("/health");
+    assertStatus(health, 200, "health");
+    if (!health.headers.get("x-request-id")) throw new Error("health response did not contain an x-request-id correlation header");
+    assertStatus(await request<JsonObject>("/ready"), 200, "readiness");
+    const catalog = assertStatus(await request<JsonObject>("/catalog/public"), 200, "public catalog");
+    if (!(catalog.games instanceof Array)) throw new Error("public catalog response did not contain games");
+    console.log(JSON.stringify({ ok: true, health: true, ready: true, public_catalog_games: catalog.games.length }, null, 2));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    process.exitCode = 1;
+  }
+} else {
 
 try {
   const health = await request<JsonObject>("/health");
@@ -80,6 +107,14 @@ try {
   const selected = (selection.selection as JsonObject | undefined)?.release as JsonObject | null | undefined;
   if (!selected) throw new Error(`exact-version selection returned no release: ${JSON.stringify(selection.selection)}`);
   if (expectedReleaseId && selected.id !== expectedReleaseId) throw new Error(`expected release ${expectedReleaseId}, received ${String(selected.id)}`);
+  const uncoveredVersion = uncoveredGameVersion ?? `${stagingGameVersion}-uncovered`;
+  const uncoveredSelection = assertStatus(await request<JsonObject>(`/games/${encodeURIComponent(stagingGameId)}/translation?version=${encodeURIComponent(uncoveredVersion)}`, {
+    headers: { authorization: `Bearer ${accessToken}` },
+  }), 200, "uncovered exact-version selection");
+  const uncovered = uncoveredSelection.selection as JsonObject | undefined;
+  if (uncovered?.release !== null || uncovered?.reason !== "no_compatible_release") {
+    throw new Error(`uncovered exact-version selection unexpectedly returned a release: ${JSON.stringify(uncoveredSelection.selection)}`);
+  }
 
   const stagingFingerprint = `staging-fingerprint-${deviceFingerprint}`;
   const installationResponse = assertStatus(await request<JsonObject>(`/games/${encodeURIComponent(stagingGameId)}/installations`, {
@@ -161,6 +196,8 @@ try {
     game_id: stagingGameId,
     game_version: stagingGameVersion,
     release_id: selected.id,
+    uncovered_version: uncoveredVersion,
+    uncovered_version_rejected: true,
     launch_session_id: session.id,
     replay_rejected: true,
     provider_session_closed: true,
@@ -170,4 +207,5 @@ try {
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
   process.exitCode = 1;
+}
 }

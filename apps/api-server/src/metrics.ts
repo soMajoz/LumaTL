@@ -7,6 +7,18 @@ export type Metrics = {
   jobs: Map<string, { success: number; failure: number; lastSuccessAt?: number; lastFailureAt?: number }>;
 };
 
+export function metricsCredentialFromHeaders(
+  headers: Record<string, string | string[] | undefined>,
+): string | undefined {
+  const headerToken = headers["x-lumatl-metrics-token"];
+  if (typeof headerToken === "string") return headerToken;
+  const authorization = headers.authorization;
+  if (typeof authorization === "string" && authorization.startsWith("Bearer ")) {
+    return authorization.slice("Bearer ".length).trim() || undefined;
+  }
+  return undefined;
+}
+
 export function createMetrics(now = Date.now()): Metrics {
   return {
     startedAt: now,

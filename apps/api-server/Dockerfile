@@ -20,6 +20,7 @@ COPY --from=build /workspace/package.json ./package.json
 COPY --from=build /workspace/apps/api-server/package.json ./apps/api-server/package.json
 COPY --from=build /workspace/apps/api-server/dist ./apps/api-server/dist
 COPY --from=build /workspace/apps/api-server/migrations ./apps/api-server/migrations
+COPY --from=build /workspace/apps/web-site/release.json ./apps/web-site/release.json
 COPY --from=build /workspace/packages/shared-types ./packages/shared-types
 
 EXPOSE 4317

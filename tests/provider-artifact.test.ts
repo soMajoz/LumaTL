@@ -120,6 +120,20 @@ describe("provider artifacts", () => {
     await expect(createProviderArtifact("aurora-p-v3-latest", repository, {
       package_id: "aurora-p-v3-latest",
       game_id: "different-game",
+      translation_version: "2.0.0",
+      engine: "renpy",
+      tier: "vip",
+      required_game_version: "3",
+    })).rejects.toThrow("manifest does not match");
+  });
+
+  it("rejects a provider grant when the stored package version differs from the release", async () => {
+    const repository = createTranslationArtifactRepository();
+    await seedDemoArtifacts(repository);
+    await expect(createProviderArtifact("aurora-p-v3-latest", repository, {
+      package_id: "aurora-p-v3-latest",
+      game_id: "game-aurora",
+      translation_version: "3.0.0",
       engine: "renpy",
       tier: "vip",
       required_game_version: "3",
@@ -144,6 +158,7 @@ describe("provider artifacts", () => {
     await expect(createProviderArtifact("aurora-p-v3-latest", repository, {
       package_id: "package-1",
       game_id: "game-aurora",
+      translation_version: "2.0.0",
       engine: "renpy",
       tier: "vip",
       required_game_version: "3",

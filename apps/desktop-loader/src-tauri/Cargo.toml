@@ -1,6 +1,6 @@
 [package]
 name = "lumatl-loader"
-version = "0.1.0"
+version = "0.8.1"
 description = "LumaTL translation loader"
 authors = ["LumaTL"]
 edition = "2021"
@@ -13,7 +13,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.0.5", features = [] }
 
 [dependencies]
-tauri = { version = "2.1.1", features = [] }
+tauri = { version = "2.1.1", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 aes-gcm = "0.10"

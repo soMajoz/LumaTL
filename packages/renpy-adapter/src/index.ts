@@ -31,6 +31,18 @@ function readDetectedVersion(gameRoot: string): string | null {
       // A missing version marker is acceptable; the API can still use a fingerprint.
     }
   }
+  try {
+    const content = readFileSync(join(gameRoot, "game", "script_version.txt"), "utf8").trim();
+    const tuple = content.startsWith("(") && content.endsWith(")") ? content.slice(1, -1) : content;
+    const parts = tuple.split(",").map((part) => part.trim());
+    if (parts.length >= 2 && parts.length <= 4 && parts.every((part) => /^\d+$/.test(part))) {
+      return normalizeGameVersion(parts.join("."));
+    }
+    const match = content.match(/\d+(?:\.\d+)*/);
+    if (match?.[0]) return normalizeGameVersion(match[0]);
+  } catch {
+    // Older games may not include Ren'Py's generated script version marker.
+  }
   for (const optionsPath of [
     join(gameRoot, "game", "options.rpy"),
     join(gameRoot, "game", "script", "options.rpy"),

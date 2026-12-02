@@ -18,6 +18,8 @@ import type {
 
 export type AuthUserRecord = AuthenticatedUser & {
   password_hash: string;
+  auth_version?: number;
+  active?: boolean;
 };
 
 export type AuthStore = {
@@ -29,6 +31,8 @@ export type AuthStore = {
   processedSubscriptionEvents: Set<string>;
   revokedAccessSessions: Map<string, number>;
   revokedRefreshTokens: Map<string, number>;
+  emailVerificationTokens: Map<string, { user_id: string; expires_at: number }>;
+  passwordResetTokens: Map<string, { user_id: string; expires_at: number }>;
 };
 
 export type AccessTokenClaims = {
@@ -38,6 +42,7 @@ export type AccessTokenClaims = {
   type: "access";
   iat: number;
   exp: number;
+  auth_version?: number;
 };
 
 export type LoginInput = {
@@ -75,6 +80,8 @@ function fromBase64Url(value: string): Buffer {
 }
 
 function hasUsableSubscription(user: AuthUserRecord, now: number): boolean {
+  if (user.active === false) return false;
+  if (!user.email_verified) return false;
   if (user.subscription_status !== "active") return false;
   return !user.subscription_ends_at || Date.parse(user.subscription_ends_at) > now;
 }
@@ -124,8 +131,14 @@ export function verifyAccessToken(token: string, secret: string, now = Date.now(
     const header = JSON.parse(fromBase64Url(encodedHeader).toString("utf8")) as { alg?: string; typ?: string };
     const claims = JSON.parse(fromBase64Url(encodedClaims).toString("utf8")) as AccessTokenClaims;
     if (header.alg !== "HS256" || header.typ !== "LumaTL" || claims.type !== "access") return null;
-    if (!claims.sub || !claims.device_id || !claims.session_id || claims.exp * 1000 <= now) return null;
-    return claims;
+    if (
+      !claims.sub
+      || !claims.device_id
+      || !claims.session_id
+      || claims.exp * 1000 <= now
+      || (claims.auth_version !== undefined && (!Number.isSafeInteger(claims.auth_version) || claims.auth_version < 0))
+    ) return null;
+    return { ...claims, auth_version: claims.auth_version ?? 0 };
   } catch {
     return null;
   }
@@ -135,7 +148,9 @@ export function createAuthStore(): AuthStore {
   const user: AuthUserRecord = {
     id: "user-demo",
     email: "demo@lumatl.local",
+    email_verified: true,
     password_hash: hashPassword("demo-password"),
+    auth_version: 0,
     subscription_tier: "vip",
     subscription_status: "active",
     roles: ["customer"],
@@ -144,7 +159,9 @@ export function createAuthStore(): AuthStore {
   const admin: AuthUserRecord = {
     id: "user-admin",
     email: "admin@lumatl.local",
+    email_verified: true,
     password_hash: hashPassword("admin-password"),
+    auth_version: 0,
     subscription_tier: "premium",
     subscription_status: "active",
     roles: ["admin"],
@@ -153,7 +170,9 @@ export function createAuthStore(): AuthStore {
   const superAdmin: AuthUserRecord = {
     id: "user-super-admin",
     email: "superadmin@lumatl.local",
+    email_verified: true,
     password_hash: hashPassword("superadmin-password"),
+    auth_version: 0,
     subscription_tier: "premium",
     subscription_status: "active",
     roles: ["super_admin"],
@@ -162,7 +181,9 @@ export function createAuthStore(): AuthStore {
   const publisher: AuthUserRecord = {
     id: "user-publisher",
     email: "publisher@lumatl.local",
+    email_verified: true,
     password_hash: hashPassword("publisher-password"),
+    auth_version: 0,
     subscription_tier: "vip",
     subscription_status: "active",
     roles: ["publisher"],
@@ -172,7 +193,9 @@ export function createAuthStore(): AuthStore {
   const translator: AuthUserRecord = {
     id: "translator-aurora",
     email: "translator@lumatl.local",
+    email_verified: true,
     password_hash: hashPassword("translator-password"),
+    auth_version: 0,
     subscription_tier: "vip",
     subscription_status: "active",
     roles: ["translator"],
@@ -188,6 +211,8 @@ export function createAuthStore(): AuthStore {
     processedSubscriptionEvents: new Set(),
     revokedAccessSessions: new Map(),
     revokedRefreshTokens: new Map(),
+    emailVerificationTokens: new Map(),
+    passwordResetTokens: new Map(),
   };
 }
 
@@ -195,13 +220,30 @@ export function createUserRecord(input: CreateUserInput, id = `user-${randomUUID
   return {
     id,
     email: input.email.trim().toLowerCase(),
+    active: true,
+    email_verified: true,
     password_hash: hashPassword(input.password),
+    auth_version: 0,
     subscription_tier: input.subscription_tier,
     subscription_status: "active",
     roles: [input.role],
     assigned_game_ids: [],
     title_scopes: [],
   };
+}
+
+export function createPublicCustomerRecord(input: { email: string; password: string }): AuthUserRecord {
+  const user = createUserRecord({
+    email: input.email,
+    password: input.password,
+    role: "customer",
+    subscription_tier: "free",
+  });
+  return { ...user, email_verified: false };
+}
+
+export function updateUserPassword(user: AuthUserRecord, password: string): AuthUserRecord {
+  return { ...user, password_hash: hashPassword(password), auth_version: (user.auth_version ?? 0) + 1 };
 }
 
 export function applySubscriptionEvent(store: AuthStore, event: SubscriptionEvent): boolean {
@@ -230,7 +272,7 @@ export function expireSubscriptions(store: AuthStore, now = Date.now()): string[
 }
 
 export function publicUser(user: AuthUserRecord): AuthenticatedUser {
-  const { password_hash: _passwordHash, ...safeUser } = user;
+  const { password_hash: _passwordHash, auth_version: _authVersion, active: _active, ...safeUser } = user;
   return safeUser;
 }
 
@@ -241,7 +283,7 @@ export function login(
   now = Date.now(),
 ): LoginResult | null {
   const user = [...store.users.values()].find((candidate) => candidate.email.toLowerCase() === input.email.trim().toLowerCase());
-  if (!user || !hasUsableSubscription(user, now) || !verifyPassword(input.password, user.password_hash)) return null;
+  if (!user || !user.email_verified || !hasUsableSubscription(user, now) || !verifyPassword(input.password, user.password_hash)) return null;
 
   const existingDevice = [...store.devices.values()].find(
     (device) => device.user_id === user.id && device.fingerprint === input.device_fingerprint,
@@ -264,7 +306,15 @@ export function login(
   const sessionId = `auth-${randomUUID()}`;
   const iat = Math.floor(now / 1000);
   const exp = iat + accessTokenLifetimeSeconds;
-  const accessToken = createAccessToken({ sub: user.id, device_id: device.id, session_id: sessionId, type: "access", iat, exp }, secret);
+  const accessToken = createAccessToken({
+    sub: user.id,
+    device_id: device.id,
+    session_id: sessionId,
+    type: "access",
+    iat,
+    exp,
+    auth_version: user.auth_version ?? 0,
+  }, secret);
   const refreshToken = `rt_${toBase64Url(randomBytes(32))}`;
   store.refreshTokens.set(hashOpaqueToken(refreshToken), { user_id: user.id, device_id: device.id, expires_at: now + refreshTokenLifetimeMs });
 
@@ -300,6 +350,7 @@ export function refreshAccessToken(store: AuthStore, refreshToken: string, secre
     type: "access",
     iat,
     exp: iat + accessTokenLifetimeSeconds,
+    auth_version: user.auth_version ?? 0,
   }, secret);
 }
 
@@ -317,7 +368,14 @@ export function authenticateAccessToken(store: AuthStore, token: string, secret:
   }
   const user = store.users.get(claims.sub);
   const device = store.devices.get(claims.device_id);
-  if (!user || !device || device.user_id !== user.id || device.status !== "active" || !hasUsableSubscription(user, now)) return null;
+  if (
+    !user
+    || !device
+    || device.user_id !== user.id
+    || device.status !== "active"
+    || (claims.auth_version ?? 0) !== (user.auth_version ?? 0)
+    || !hasUsableSubscription(user, now)
+  ) return null;
   return { user: publicUser(user), device, claims };
 }
 

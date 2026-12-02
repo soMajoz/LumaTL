@@ -1,0 +1,25 @@
+<svg width="700" height="920" viewBox="0 0 700 920" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="sky" x1="34" y1="24" x2="644" y2="904" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#152942"/>
+      <stop offset=".48" stop-color="#2D6670"/>
+      <stop offset="1" stop-color="#E6A36F"/>
+    </linearGradient>
+    <linearGradient id="aurora" x1="88" y1="160" x2="566" y2="478" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#B4F1D6" stop-opacity=".08"/>
+      <stop offset=".5" stop-color="#D6FFE6" stop-opacity=".75"/>
+      <stop offset="1" stop-color="#B4F1D6" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="700" height="920" rx="28" fill="url(#sky)"/>
+  <circle cx="540" cy="177" r="86" fill="#F7DCA7" fill-opacity=".82"/>
+  <path d="M44 448C168 315 257 321 351 432C450 549 527 543 671 392" stroke="url(#aurora)" stroke-width="62" stroke-linecap="round"/>
+  <path d="M-34 609C118 498 248 498 348 602C449 706 544 691 737 555" stroke="#9BE1CC" stroke-opacity=".35" stroke-width="24" stroke-linecap="round"/>
+  <g fill="#F5EEDC">
+    <circle cx="104" cy="139" r="4"/><circle cx="189" cy="233" r="3"/><circle cx="611" cy="300" r="4"/><circle cx="452" cy="91" r="3"/><circle cx="76" cy="349" r="2"/>
+  </g>
+  <rect x="42" y="704" width="616" height="166" rx="18" fill="#0B1523" fill-opacity=".52"/>
+  <text x="70" y="746" fill="#B4F1D6" font-family="Arial, sans-serif" font-size="18" letter-spacing="4">AURORA LETTERS</text>
+  <text x="70" y="815" fill="#F7F1E6" font-family="Georgia, serif" font-size="55">Aurora</text>
+  <text x="70" y="862" fill="#F7F1E6" font-family="Georgia, serif" font-size="55">Letters</text>
+</svg>

@@ -1,28 +1,7 @@
 name: LumaTL staging smoke
 
 on:
-  workflow_dispatch:
-    inputs:
-      api_url:
-        description: "Base URL of the deployed staging API"
-        required: true
-        type: string
-      email:
-        description: "Staging account email"
-        required: true
-        type: string
-      game_id:
-        description: "Exact catalog game id to verify"
-        required: true
-        type: string
-      game_version:
-        description: "Exact original-game version to verify"
-        required: true
-        type: string
-      expected_release_id:
-        description: "Optional expected published release id"
-        required: false
-        type: string
+  workflow_dispatch: {}
 
 permissions:
   contents: read
@@ -32,24 +11,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  staging-smoke:
+  staging-public-smoke:
+    if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
-    environment: staging
     timeout-minutes: 15
     env:
-      LUMATL_STAGING_API_URL: ${{ inputs.api_url }}
-      LUMATL_STAGING_EMAIL: ${{ inputs.email }}
-      LUMATL_STAGING_PASSWORD: ${{ secrets.LUMATL_STAGING_PASSWORD }}
-      LUMATL_STAGING_GAME_ID: ${{ inputs.game_id }}
-      LUMATL_STAGING_GAME_VERSION: ${{ inputs.game_version }}
-      LUMATL_STAGING_EXPECT_RELEASE_ID: ${{ inputs.expected_release_id }}
-      LUMATL_STAGING_METRICS_TOKEN: ${{ secrets.LUMATL_METRICS_TOKEN }}
-      LUMATL_STAGING_ADAPTER_RELEASE_SHA256: ${{ secrets.LUMATL_RENPY_ADAPTER_RELEASE_SHA256 }}
-      LUMATL_STAGING_DEVICE_FINGERPRINT: github-actions-${{ github.run_id }}
+      LUMATL_STAGING_API_URL: https://api.lumatl.ru
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: refs/heads/main
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -68,5 +41,5 @@ jobs:
       - name: Build staging smoke runner
         run: pnpm --filter @lumatl/staging-smoke build
 
-      - name: Run staging smoke
-        run: pnpm --filter @lumatl/staging-smoke smoke
+      - name: Run credential-free staging smoke
+        run: pnpm --filter @lumatl/staging-smoke smoke:public

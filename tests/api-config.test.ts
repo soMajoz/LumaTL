@@ -16,6 +16,10 @@ const productionEnv = {
   LUMATL_ARTIFACT_MASTER_KEY: artifactMasterKey,
   LUMATL_ALLOWED_ORIGINS: "https://lumatl.example, https://admin.lumatl.example",
   LUMATL_METRICS_TOKEN: "m".repeat(48),
+  LUMATL_SMTP_HOST: "smtp.beget.com",
+  LUMATL_SMTP_USER: "no-reply@lumatl.ru",
+  LUMATL_SMTP_PASSWORD: "smtp-test-only-secret",
+  LUMATL_SMTP_PORT: "465",
 } as NodeJS.ProcessEnv;
 
 describe("API runtime configuration", () => {
@@ -28,6 +32,7 @@ describe("API runtime configuration", () => {
       authSecret: productionEnv.LUMATL_AUTH_SECRET,
       allowedOrigins: ["https://lumatl.example", "https://admin.lumatl.example"],
       metricsToken: productionEnv.LUMATL_METRICS_TOKEN,
+      publicRegistrationEnabled: false,
     });
   });
 
@@ -36,7 +41,22 @@ describe("API runtime configuration", () => {
       authSecret: "lumatl-development-secret-change-me",
       allowedOrigins: [],
       metricsToken: undefined,
+      publicRegistrationEnabled: false,
     });
+  });
+
+  it("requires Beget SMTP only when public registration is enabled", () => {
+    expect(() => readApiRuntimeConfig({
+      ...productionEnv,
+      LUMATL_PUBLIC_REGISTRATION_ENABLED: "true",
+      LUMATL_SMTP_HOST: undefined,
+      LUMATL_SMTP_USER: undefined,
+      LUMATL_SMTP_PASSWORD: undefined,
+    })).toThrow(/LUMATL_SMTP_HOST/);
+    expect(readApiRuntimeConfig({
+      ...productionEnv,
+      LUMATL_PUBLIC_REGISTRATION_ENABLED: "true",
+    }).publicRegistrationEnabled).toBe(true);
   });
 
   it("rejects non-loopback HTTP origins in production", () => {
@@ -87,6 +107,13 @@ describe("API runtime configuration", () => {
       ...productionEnv,
       LUMATL_RENPY_ADAPTER_RELEASE_SHA256: "development-renpy-adapter-signature",
     })).toThrow(/LUMATL_RENPY_ADAPTER_RELEASE_SHA256/);
+  });
+
+  it("rejects malformed previous adapter compatibility digests", () => {
+    expect(() => readApiRuntimeConfig({
+      ...productionEnv,
+      LUMATL_RENPY_ADAPTER_PREVIOUS_RELEASE_SHA256: "old-release",
+    })).toThrow(/LUMATL_RENPY_ADAPTER_PREVIOUS_RELEASE_SHA256/);
   });
 
   it("rejects malformed RSA verification keys", () => {

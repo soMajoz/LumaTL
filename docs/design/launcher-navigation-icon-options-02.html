@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LumaTL — новые варианты иконок навигации</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='9' fill='%23111e2d' stroke='%2386b9ff'/%3E%3Cpath d='M8 12h8' stroke='%23ff8066' stroke-width='2'/%3E%3C/svg%3E">
+  <style>
+    :root{color-scheme:dark;--canvas:#080f18;--panel:#111e2d;--panel2:#142337;--line:#2a3a4d;--paper:#f2f0e9;--muted:#91a4b7;--blue:#86b9ff;--coral:#ff8066;--mint:#79d5b7;--gold:#f5c75e}
+    *{box-sizing:border-box}
+    html{scroll-behavior:smooth}
+    body{margin:0;background:radial-gradient(ellipse at 48% -22%,#192b40 0,transparent 54%),var(--canvas);color:var(--paper);font:14px/1.45 Inter,"Segoe UI",Arial,sans-serif}
+    .page{width:min(1180px,calc(100% - 40px));margin:32px auto 58px}
+    .top{display:flex;justify-content:space-between;align-items:center;padding:0 2px 16px;border-bottom:1px solid #ffffff1a}
+    .brand{font-weight:800;font-size:17px;letter-spacing:-.06em}.brand em{color:var(--coral);font-style:normal}.top small{color:var(--muted);font:10px ui-monospace,Consolas,monospace;letter-spacing:.12em;text-transform:uppercase}
+    .intro{display:grid;grid-template-columns:minmax(0,1fr) minmax(245px,340px);gap:30px;align-items:end;padding:25px 2px 22px}
+    .eyebrow{margin:0 0 9px;color:var(--gold);font:700 10px ui-monospace,Consolas,monospace;letter-spacing:.15em;text-transform:uppercase}
+    h1{margin:0;font-size:clamp(30px,4.4vw,46px);line-height:1.03;letter-spacing:-.055em}
+    .intro p:last-child{max-width:740px;margin:13px 0 0;color:var(--muted);font-size:15px;line-height:1.55}
+    .selection{padding:13px 15px;border:1px solid var(--line);border-radius:13px;background:rgba(17,30,45,.86);color:var(--muted);font-size:12px}
+    .selection b{display:block;margin-top:4px;color:var(--paper);font-size:14px;line-height:1.6}
+    .selection.is-selected{border-color:#ff806680;box-shadow:inset 3px 0 var(--coral)}
+    .preview-card{display:grid;grid-template-columns:minmax(0,1fr) minmax(290px,.68fr);gap:18px;align-items:center;margin:0 0 30px;padding:16px;border:1px solid #ff80665c;border-radius:16px;background:linear-gradient(140deg,rgba(255,128,102,.08),#111e2d 46%)}
+    .preview-copy h2{margin:3px 0 6px;font-size:17px;letter-spacing:-.03em}.preview-copy p{max-width:590px;margin:0;color:var(--muted);font-size:12px;line-height:1.5}
+    .preview-nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;padding:7px;border:1px solid #293b50;border-radius:12px;background:#0b1521}
+    .nav-item{display:flex;min-width:0;flex-direction:column;align-items:center;gap:5px;padding:6px 2px;border-radius:9px;color:#9cafc1;text-align:center;font-size:10px;line-height:1.15}
+    .nav-item.active{background:#1d3046;color:var(--paper)}
+    .nav-icon{display:grid;width:36px;height:36px;place-items:center;border:1px solid #34485f;border-radius:11px;background:#142337;color:var(--blue)}
+    .nav-item.active .nav-icon{border-color:#ff806680;background:rgba(255,128,102,.1);color:var(--coral)}
+    svg{display:block;width:23px;height:23px;overflow:visible}
+    .line{fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+    .accent-line{fill:none;stroke:var(--coral);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+    .accent-fill{fill:var(--coral);stroke:none}
+    .blue-fill{fill:var(--blue);stroke:none}
+    .section{margin-top:27px}
+    .section-head{display:flex;justify-content:space-between;align-items:end;gap:18px;margin:0 2px 12px}
+    .section-head h2{margin:0;font-size:21px;letter-spacing:-.035em}
+    .section-head p{max-width:560px;margin:0;color:var(--muted);font-size:12px;text-align:right}
+    .icon-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+    .choice{display:grid;grid-template-columns:48px minmax(0,1fr);gap:11px;align-items:center;min-height:99px;width:100%;padding:12px;border:1px solid var(--line);border-radius:12px;background:linear-gradient(145deg,#132236,#0f1a28 76%);color:var(--paper);text-align:left;font:inherit;cursor:pointer;transition:border-color .16s ease,background .16s ease,transform .16s ease,box-shadow .16s ease}
+    .choice:hover{border-color:#506982;background:#15273a;transform:translateY(-1px)}
+    .choice[aria-pressed="true"]{border-color:var(--coral);background:linear-gradient(145deg,rgba(255,128,102,.12),#142337 72%);box-shadow:0 0 0 2px rgba(255,128,102,.11)}
+    .choice:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+    .choice .nav-icon{width:46px;height:46px;border-radius:13px}
+    .choice .nav-icon svg{width:26px;height:26px}
+    .choice-copy{display:grid;gap:3px;min-width:0}
+    .choice-copy small{color:var(--coral);font:700 9px ui-monospace,Consolas,monospace;letter-spacing:.08em}
+    .choice-copy b{font-size:12px;line-height:1.2}
+    .choice-copy span{color:var(--muted);font-size:10px;line-height:1.35}
+    .section-note{margin:10px 3px 0;color:#71869b;font-size:11px}
+    .divider{height:1px;margin:33px 2px;background:linear-gradient(90deg,transparent,#ffffff20 12%,#ffffff20 88%,transparent)}
+    .footer{display:flex;justify-content:space-between;gap:20px;margin:33px 2px 0;padding-top:14px;border-top:1px solid #ffffff1a;color:#71869b;font-size:11px}
+    @media(max-width:900px){.icon-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.preview-card{grid-template-columns:1fr}.section-head{align-items:start;flex-direction:column}.section-head p{text-align:left}}
+    @media(max-width:600px){.page{width:calc(100% - 24px);margin-top:20px}.intro{grid-template-columns:1fr;gap:14px}.selection{max-width:none}.icon-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.choice{grid-template-columns:42px minmax(0,1fr);gap:9px;padding:10px;min-height:96px}.choice .nav-icon{width:42px;height:42px}.preview-card{padding:13px}.footer{flex-direction:column}}
+    @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{transition:none!important}}
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="top"><div class="brand">Luma <em>TL</em></div><small>НАВИГАЦИЯ · ВТОРОЙ РАУНД</small></header>
+    <section class="intro">
+      <div><p class="eyebrow">20 вариантов · 2 раздела</p><h1>Знаки профиля<br>и обновлений</h1><p>Для профиля развил идею десятого набора: простой знак личности, собранный вокруг круга и контура. Для обновлений сделал новое направление — версии, журнал изменений и выпуск записей, без повторения круговой стрелки.</p></div>
+      <div class="selection" id="selection" aria-live="polite">Опорные знаки из набора 10<b>Профиль · Контур и метка &nbsp; / &nbsp; Обновления · Контур и метка</b></div>
+    </section>
+    <section class="preview-card" aria-labelledby="preview-title">
+      <div class="preview-copy"><p class="eyebrow">Предпросмотр в боковой панели</p><h2 id="preview-title">Сравнивай в контексте</h2><p>Выбери вариант в любой группе — он сразу заменит соответствующий знак в миниатюре Лаунчера. Остальные значки оставлены как в наборе 10.</p></div>
+      <nav class="preview-nav" id="preview-nav" aria-label="Предпросмотр навигации"></nav>
+    </section>
+    <section class="section" aria-labelledby="profile-heading"><div class="section-head"><div><p class="eyebrow">ИДЕЯ · КОНТУР ЛИЧНОСТИ</p><h2 id="profile-heading">Профиль</h2></div><p>Десять вариаций вокруг знакомого круга и силуэта: отличаются разрывом рамки, акцентом и тем, как линии соединяют портрет.</p></div><div class="icon-grid" id="profile-grid"></div><p class="section-note">Опорный знак из набора 10 показан в панели выше; в этом списке — десять новых вариантов.</p></section>
+    <div class="divider"></div>
+    <section class="section" aria-labelledby="updates-heading"><div class="section-head"><div><p class="eyebrow">ИДЕЯ · НОВЫЙ РЕЛИЗ И ИСТОРИЯ ИЗМЕНЕНИЙ</p><h2 id="updates-heading">Обновления</h2></div><p>Десять новых метафор для раздела с новостями сайта и Лаунчера: выпуск, заметки, версии и ход изменений. Без значка скачивания.</p></div><div class="icon-grid" id="updates-grid"></div><p class="section-note">Ни один вариант не назначен заранее. Выбор обновит предпросмотр, но сам Лаунчер пока не меняется.</p></section>
+    <footer class="footer"><span>LumaTL · варианты для оценки</span><span>Выбранные знаки можно будет привести к точной толщине и размеру основного набора.</span></footer>
+  </main>
+  <script>
+    const profileBase = '<circle class="line" cx="12" cy="12" r="8.2"/><circle class="accent-fill" cx="12" cy="9" r="2"/><path class="line" d="M7.8 17c.6-1.9 2-2.8 4.2-2.8s3.6.9 4.2 2.8"/>';
+    const updatesBase = '<path class="line" d="M18.2 8.3a6.8 6.8 0 0 0-11.5-2L5.5 7.5m-.1-3v3h3M5.8 15.7a6.8 6.8 0 0 0 11.5 2l1.2-1.2m.1 3v-3h-3"/><circle class="accent-fill" cx="12" cy="12" r="1.3"/>';
+    const libraryBase = '<path class="line" d="M4.5 6c3.1-.8 5.6-.3 7.5 1.4 1.9-1.7 4.4-2.2 7.5-1.4v12c-3.1-.6-5.6-.1-7.5 1.4-1.9-1.5-4.4-2-7.5-1.4zM12 7.4v12"/><circle class="accent-fill" cx="7.4" cy="9.3" r=".9"/>';
+    const catalogBase = '<rect class="line" x="5" y="4.5" width="14" height="15" rx="1.5"/><path class="line" d="M8 15.5 10.5 12l2 1.8 2-2.1 2 2.7"/><circle class="accent-fill" cx="15.8" cy="8.2" r="1"/>';
+    const profiles = [
+      {title:'Орбита',desc:'Круг открыт с одной стороны; коралловая точка завершает контур.',icon:'<path class="line" d="M16.7 5.2a8.2 8.2 0 1 0 2.1 12.6"/><circle class="accent-fill" cx="18.3" cy="5.4" r="1.4"/><circle class="line" cx="11.4" cy="9" r="1.9"/><path class="line" d="M7.6 16.8c.6-1.8 1.9-2.7 3.8-2.7s3.2.9 3.8 2.7"/>'},
+      {title:'Открытый знак',desc:'Силуэт в незамкнутом кольце — лёгкая, не похожая на кнопку рамка.',icon:'<path class="line" d="M17.8 6.4a8.2 8.2 0 1 0 1.1 10.5"/><path class="accent-line" d="M18.9 13.8a7 7 0 0 1-2 3.1"/><circle class="line" cx="11.5" cy="9" r="1.8"/><path class="line" d="M7.8 16.8c.6-1.8 1.9-2.7 3.7-2.7s3.2.9 3.8 2.7"/>'},
+      {title:'Метка профиля',desc:'Портрет и маленький маркер собраны в одном спокойном контуре.',icon:'<circle class="line" cx="11.5" cy="12" r="8"/><circle class="accent-fill" cx="18.2" cy="6.1" r="1.5"/><circle class="line" cx="11.5" cy="9" r="1.8"/><path class="line" d="M7.8 16.9c.6-1.8 1.9-2.7 3.7-2.7s3.2.9 3.8 2.7"/>'},
+      {title:'Портретный круг',desc:'Голова и плечи крупнее; круг остаётся ясной рамкой личности.',icon:'<circle class="line" cx="12" cy="12" r="8.2"/><circle class="accent-line" cx="12" cy="9.2" r="2.2"/><path class="line" d="M6.8 17.1c.7-2.2 2.4-3.3 5.2-3.3s4.5 1.1 5.2 3.3"/>'},
+      {title:'Срезанный контур',desc:'Короткий разрыв снизу освобождает основание портрета.',icon:'<path class="line" d="M7.3 5.3a8.2 8.2 0 1 1-2.8 8.1M6.6 18.4l2.8-1.3"/><circle class="accent-fill" cx="12" cy="9" r="1.8"/><path class="line" d="M8.2 16.8c.6-1.8 1.9-2.7 3.8-2.7s3.2.9 3.8 2.7"/>'},
+      {title:'Профильная рамка',desc:'Округлая рамка с портретом — ближе к личной карточке, чем к аккаунту входа.',icon:'<rect class="line" x="4.2" y="4.2" width="15.6" height="15.6" rx="7.8"/><path class="accent-line" d="M4.7 13.7a7.5 7.5 0 0 0 5.6 5.8"/><circle class="line" cx="12" cy="9" r="1.8"/><path class="line" d="M8.2 16.8c.6-1.8 1.9-2.7 3.8-2.7s3.2.9 3.8 2.7"/>'},
+      {title:'Тихая эмблема',desc:'Два тонких кольца собирают личный знак без заливки и декора сзади.',icon:'<circle class="line" cx="12" cy="12" r="8.7"/><circle class="accent-line" cx="12" cy="12" r="6.9"/><circle class="line" cx="12" cy="9.3" r="1.6"/><path class="line" d="M8.8 16.9c.5-1.6 1.6-2.4 3.2-2.4s2.7.8 3.2 2.4"/>'},
+      {title:'Знак владельца',desc:'Акцентная точка вынесена на плечо и работает как метка выбранного профиля.',icon:'<circle class="line" cx="12" cy="12" r="8.2"/><circle class="line" cx="11.4" cy="8.8" r="1.8"/><path class="line" d="M7.8 16.8c.6-1.8 1.8-2.6 3.6-2.6 1.2 0 2.1.4 2.8 1.1"/><circle class="accent-fill" cx="16.9" cy="16.4" r="1.7"/>'},
+      {title:'Личный знак',desc:'Открытое кольцо с цельным силуэтом; выразителен и в малом размере.',icon:'<path class="line" d="M12 3.8a8.2 8.2 0 1 0 7.3 12"/><path class="accent-line" d="M18.5 17.2a8.3 8.3 0 0 0 1.6-3.5"/><circle class="line" cx="12" cy="9.1" r="1.8"/><path class="line" d="M8.1 16.8c.6-1.8 1.9-2.7 3.9-2.7s3.3.9 3.9 2.7"/>'},
+      {title:'Контур с подписью',desc:'Под портретом короткая линия — намёк на имя без букв и лишних деталей.',icon:'<circle class="line" cx="12" cy="10.2" r="7.1"/><circle class="accent-fill" cx="12" cy="8.1" r="1.7"/><path class="line" d="M8.6 13.4c.5-1.5 1.6-2.2 3.4-2.2s2.9.7 3.4 2.2M7.5 19h9"/>'}
+    ];
+    const updates = [
+      {title:'Лента релизов',desc:'Лист с выделенной новой строкой — прямой знак списка обновлений.',icon:'<path class="line" d="M6 3.8h8l4 4v12.4H6zM14 3.8v4h4"/><path class="line" d="M9 11h6m-6 3h6m-6 3h3"/><path class="accent-line" d="M9 11h2"/>'},
+      {title:'Журнал версий',desc:'Несколько выпусков слоями; верхняя карточка — актуальная.',icon:'<path class="line" d="m8 5.2 9.7 1.5v12L8 17.2zM5 3.5l9.8 1.6M8 8.7l6.2 1m-6.2 2 6.2 1m-6.2 2 3.5.6"/><path class="accent-line" d="M17.7 6.7 20 7v11.6l-2.3.4"/>'},
+      {title:'Ход изменений',desc:'Вертикальная временная линия с отмеченным последним шагом.',icon:'<path class="line" d="M7 4.5v15M7 6h10m-10 6h7m-7 6h10"/><circle class="line" cx="7" cy="6" r="1.7"/><circle class="line" cx="7" cy="12" r="1.7"/><circle class="accent-fill" cx="7" cy="18" r="1.9"/>'},
+      {title:'Список правок',desc:'Строки заметок с отдельными знаками добавления и исправления.',icon:'<path class="line" d="M5 5.5h14M5 12h14M5 18.5h9"/><path class="accent-line" d="M8 3.5v4m-2-2h4m5 6.5h4"/><circle class="accent-fill" cx="17" cy="18.5" r="1.4"/>'},
+      {title:'Запись выпуска',desc:'Карточка новости с небольшим закладочным углом и отметкой новинки.',icon:'<path class="line" d="M5 4.5h14v15H5zM8 9h8m-8 3h6"/><path class="accent-line" d="M14.5 16.5h4.5m-2.2-2.2v4.4"/><path class="line" d="M16 4.5v2"/>'},
+      {title:'Редакция',desc:'Страница заметок с выделенной колонкой изменений.',icon:'<path class="line" d="M5 4h14v16H5zM8 7h8M8 10h5M8 13h8M8 16h4"/><path class="accent-line" d="M16 10v6"/>'},
+      {title:'Новая глава',desc:'Открытый выпуск-лист и короткий коралловый штрих новой публикации.',icon:'<path class="line" d="M4.5 5.3c2.7-.7 5.2-.3 7.5 1.3 2.3-1.6 4.8-2 7.5-1.3v13c-2.7-.6-5.2-.1-7.5 1.4-2.3-1.5-4.8-2-7.5-1.4zM12 6.6v13.1"/><path class="accent-line" d="M7.3 10h2.4m7-.1h1.1"/>'},
+      {title:'Отметки версии',desc:'Три лаконичных маркера рядом с версией: что-то изменилось, есть что прочесть.',icon:'<rect class="line" x="4.5" y="4" width="15" height="16" rx="2"/><path class="line" d="M8 8h8m-8 4h5m-5 4h3"/><path class="accent-line" d="M16.3 12.5v4m-2-2h4"/>'},
+      {title:'Сверка изменений',desc:'Две колонки до и после с центральной линией сравнения.',icon:'<path class="line" d="M4.5 5h6v14h-6zM13.5 5h6v14h-6zM7 9h1m-1 3h1m7-3h3m-3 3h3"/><path class="accent-line" d="M12 8v8m-1.7-1.7L12 16l1.7-1.7"/>'},
+      {title:'Архив выпусков',desc:'Хронология карточек с кольцевой меткой выбранной версии.',icon:'<path class="line" d="M6 5h12v15H6zM9 8h6m-6 3h6m-6 3h3"/><path class="accent-line" d="M4 7V4h3m-3 0 2.3 2.3"/>'}
+    ];
+    const labels=['Библиотека','Каталог','Обновления','Профиль'];
+    let profileChoice=null, updatesChoice=null;
+    function icon(markup){return `<span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true">${markup}</svg></span>`}
+    function renderPreview(){const current=[libraryBase,catalogBase,updatesChoice===null?updatesBase:updates[updatesChoice].icon,profileChoice===null?profileBase:profiles[profileChoice].icon];document.getElementById('preview-nav').innerHTML=current.map((item,i)=>`<div class="nav-item${i===0?' active':''}">${icon(item)}<span>${labels[i]}</span></div>`).join('');const p=profileChoice===null?'Опора · Контур и метка':`${String(profileChoice+1).padStart(2,'0')} · ${profiles[profileChoice].title}`;const u=updatesChoice===null?'Опора · Контур и метка':`${String(updatesChoice+1).padStart(2,'0')} · ${updates[updatesChoice].title}`;const selection=document.getElementById('selection');selection.classList.toggle('is-selected',profileChoice!==null||updatesChoice!==null);selection.innerHTML=`В текущем предпросмотре<b>Профиль · ${p}<br>Обновления · ${u}</b>`}
+    function renderChoices(items,containerId,kind){const container=document.getElementById(containerId);items.forEach((item,index)=>{const button=document.createElement('button');button.type='button';button.className='choice';button.setAttribute('aria-pressed','false');button.innerHTML=`${icon(item.icon)}<span class="choice-copy"><small>${String(index+1).padStart(2,'0')} / ${kind==='profile'?'ЛИЧНОСТЬ':'ВЫПУСК'}</small><b>${item.title}</b><span>${item.desc}</span></span>`;button.addEventListener('click',()=>{if(kind==='profile')profileChoice=index;else updatesChoice=index;container.querySelectorAll('.choice').forEach(el=>el.setAttribute('aria-pressed','false'));button.setAttribute('aria-pressed','true');renderPreview()});container.append(button)})}
+    renderChoices(profiles,'profile-grid','profile');renderChoices(updates,'updates-grid','updates');renderPreview();
+  </script>
+</body>
+</html>

@@ -25,3 +25,7 @@ Thumbs.db
 *.exe
 *.pdb
 *.wixpdb
+
+# Local tool memory and release manifests generated on this machine
+.ecc/
+downloads/

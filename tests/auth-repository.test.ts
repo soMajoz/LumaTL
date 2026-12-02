@@ -1,9 +1,35 @@
 import { describe, expect, it } from "vitest";
 import { createAuthStore, login } from "../apps/api-server/src/auth";
-import { claimLaunchArtifact, expireLaunchSessions, finalizeProviderGrant, isAccessSessionActive, loadAccessSessionState, loadAuthStore, insertLaunchSessionWithJournal, insertRefreshToken, loadLaunchSessionAccess, loadLoginState, loadRefreshTokenState, persistLogin, revokeAccessSession, revokeRefreshToken, rollbackLaunchArtifactClaim, setTitleScope, type AuthRepositoryClient, updateLaunchSession } from "../apps/api-server/src/db/auth-repository";
+import { claimLaunchArtifact, consumePasswordResetToken, expireLaunchSessions, finalizeProviderGrant, isAccessSessionActive, listPersistentAdminUsers, loadAccessSessionState, loadAuthStore, insertLaunchSessionWithJournal, insertRefreshToken, loadLaunchSessionAccess, loadLoginState, loadRefreshTokenState, persistLogin, revokeAccessSession, revokeRefreshToken, rollbackLaunchArtifactClaim, setTitleScope, setUserActive, type AuthRepositoryClient, updateLaunchSession, updatePassword } from "../apps/api-server/src/db/auth-repository";
 import { insertAuditEvent } from "../apps/api-server/src/db/audit-repository";
 
 describe("persistent auth and audit repositories", () => {
+  it("lists current admin account state and access without exposing credential hashes", async () => {
+    let statement = "";
+    const client: AuthRepositoryClient = {
+      async query(text) {
+        statement = text;
+        return { rows: [{
+          id: "user-1", email: "one@example.com", active: true,
+          email_verified_at: "2026-10-01T00:00:00Z", roles: ["publisher"],
+          title_scopes: [{ game_id: "game-1", role: "publisher" }],
+          tier: "free", status: "cancelled",
+        }] };
+      },
+    };
+
+    const users = await listPersistentAdminUsers(client);
+
+    expect(statement).toContain("FROM users u");
+    expect(statement).not.toContain("password_hash");
+    expect(users).toEqual([{
+      id: "user-1", email: "one@example.com", account_active: true,
+      email_verified: true, roles: ["publisher"], assigned_game_ids: ["game-1"],
+      title_scopes: [{ game_id: "game-1", role: "publisher" }],
+      subscription_tier: "free", subscription_status: "cancelled",
+    }]);
+  });
+
   it("hydrates users, roles, devices and hashed session state without retaining raw tokens", async () => {
     const store = createAuthStore();
     let userQuery = "";
@@ -11,7 +37,7 @@ describe("persistent auth and audit repositories", () => {
       async query(text) {
         if (text.includes("FROM users")) {
           userQuery = text;
-          return { rows: [{ id: "user-1", email: "one@example.com", password_hash: "hash", tier: "vip", status: "active", ends_at: "2026-12-01T00:00:00Z" }] };
+          return { rows: [{ id: "user-1", email: "one@example.com", password_hash: "hash", active: false, tier: "vip", status: "active", ends_at: "2026-12-01T00:00:00Z" }] };
         }
         if (text.includes("FROM user_roles")) return { rows: [{ user_id: "user-1", role: "publisher" }] };
         if (text.includes("publisher_title_scopes")) return { rows: [{ user_id: "user-1", game_id: "game-1" }] };
@@ -24,7 +50,8 @@ describe("persistent auth and audit repositories", () => {
 
     await loadAuthStore(client, store);
     expect(userQuery).toContain("SELECT tier, status, ends_at");
-    expect(store.users.get("user-1")).toMatchObject({ roles: ["publisher"], assigned_game_ids: ["game-1"], password_hash: "hash" });
+    expect(userQuery).not.toContain("WHERE u.active = TRUE");
+    expect(store.users.get("user-1")).toMatchObject({ active: false, roles: ["publisher"], assigned_game_ids: ["game-1"], password_hash: "hash", auth_version: 0 });
     expect(store.users.get("user-1")?.subscription_ends_at).toBe("2026-12-01T00:00:00.000Z");
     expect(store.refreshTokens.get("hash-token")).toMatchObject({ user_id: "user-1" });
     expect(store.launchSessions.get("launch-1")).toMatchObject({ game_version: "3" });
@@ -58,7 +85,7 @@ describe("persistent auth and audit repositories", () => {
     const client: AuthRepositoryClient = {
       async query(text) {
         if (text.includes("FROM users")) {
-          return { rows: [{ id: "user-1", email: "one@example.com", password_hash: "hash", tier: "vip", status: "active", ends_at: null }] };
+          return { rows: [{ id: "user-1", email: "one@example.com", password_hash: "hash", active: true, tier: "vip", status: "active", ends_at: null }] };
         }
         if (text.includes("FROM user_roles")) return { rows: [{ user_id: "user-1", role: "customer" }] };
         if (text.includes("FROM devices")) return { rows: [{ id: "device-1", user_id: "user-1", name: "QA", fingerprint: "fp", status: "active", first_seen_at: "2026-01-01T00:00:00Z", last_seen_at: "2026-01-02T00:00:00Z" }] };
@@ -113,6 +140,62 @@ describe("persistent auth and audit repositories", () => {
     failOnPublisherScope = true;
     await expect(setTitleScope(client, "user-1", "game-1", "publisher", true)).rejects.toThrow("scope write failed");
     expect(queries.at(-1)).toBe("ROLLBACK");
+  });
+
+  it("suspends an account and revokes refresh and launch sessions in one transaction", async () => {
+    const queries: Array<{ text: string; values: readonly unknown[] }> = [];
+    const client: AuthRepositoryClient = {
+      async query(text, values = []) {
+        queries.push({ text, values });
+        if (text.includes("UPDATE users SET active")) return { rows: [{ auth_version: 8 }] };
+        return { rows: [] };
+      },
+    };
+
+    await expect(setUserActive(client, "user-1", false)).resolves.toBe(8);
+    expect(queries[0].text).toBe("BEGIN");
+    expect(queries.some((query) => query.text.includes("UPDATE refresh_tokens SET revoked_at"))).toBe(true);
+    expect(queries.some((query) => query.text.includes("UPDATE launch_sessions") && query.text.includes("status = 'closed'"))).toBe(true);
+    expect(queries.at(-1)?.text).toBe("COMMIT");
+    expect(queries.filter((query) => query.values.includes("user-1"))).toHaveLength(3);
+  });
+
+  it("closes active launch sessions and clears provider grants after password reset or change", async () => {
+    const queries: Array<{ text: string; values: readonly unknown[] }> = [];
+    let sessionUpdate = 0;
+    const client: AuthRepositoryClient = {
+      async query(text, values = []) {
+        queries.push({ text, values });
+        if (text.includes("SELECT id FROM users WHERE active = TRUE AND email_verified_at")) return { rows: [{ id: "user-1" }] };
+        if (text.includes("SELECT id FROM users WHERE id = $1 AND active = TRUE")) return { rows: [{ id: "user-1" }] };
+        if (text.includes("UPDATE password_reset_tokens")) return { rows: [{ user_id: "user-1" }] };
+        if (text.includes("UPDATE users SET password_hash")) return { rows: [{ auth_version: 9 }] };
+        if (text.includes("UPDATE launch_sessions")) {
+          sessionUpdate += 1;
+          return { rows: [{ id: `launch-${sessionUpdate}` }] };
+        }
+        return { rows: [] };
+      },
+    };
+
+    await expect(consumePasswordResetToken(client, "reset-hash", "new-password-hash"))
+      .resolves.toEqual({ user_id: "user-1", auth_version: 9 });
+    await expect(updatePassword(client, "user-1", "changed-password-hash")).resolves.toBe(9);
+
+    const sessionRevocations = queries.filter((query) => query.text.includes("UPDATE launch_sessions"));
+    expect(sessionRevocations).toHaveLength(2);
+    for (const query of sessionRevocations) {
+      expect(query.text).toContain("status = 'closed'");
+      expect(query.text).toContain("provider_token_hash = NULL");
+      expect(query.text).toContain("artifact_issued_at = NULL");
+      expect(query.text).toContain("WHERE user_id = $1 AND status = 'active'");
+    }
+    const journalDetails = queries
+      .filter((query) => query.text.includes("INSERT INTO launch_journal"))
+      .map((query) => JSON.parse(String(query.values[4])) as { reason: string });
+    expect(journalDetails).toEqual([{ reason: "password_reset" }, { reason: "password_changed" }]);
+    expect(queries.filter((query) => query.text.includes("UPDATE refresh_tokens SET revoked_at"))).toHaveLength(2);
+    expect(queries.filter((query) => query.text === "COMMIT")).toHaveLength(2);
   });
 
   it("persists a login device and refresh token atomically using the canonical fingerprint device id", async () => {

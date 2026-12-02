@@ -4,8 +4,22 @@ init -999 python:
     import os
     import json
     import uuid
+    from collections import OrderedDict
 
     _lumatl_pipe = None
+    _lumatl_translation_cache = OrderedDict()
+    _lumatl_translation_cache_limit = 4096
+
+    _lumatl_font_replacements = [
+        ("BRLNSR.TTF", "DejaVuSans.ttf"),
+        ("BRLNSB.TTF", "DejaVuSans-Bold.ttf"),
+        ("BRLNSDB.TTF", "DejaVuSans-Bold.ttf"),
+    ]
+    for _lumatl_original_font, _lumatl_cyrillic_font in _lumatl_font_replacements:
+        config.font_replacement_map[_lumatl_original_font, False, False] = (_lumatl_cyrillic_font, False, False)
+        config.font_replacement_map[_lumatl_original_font, True, False] = ("DejaVuSans-Bold.ttf", False, False)
+        config.font_replacement_map[_lumatl_original_font, False, True] = (_lumatl_cyrillic_font, False, True)
+        config.font_replacement_map[_lumatl_original_font, True, True] = ("DejaVuSans-Bold.ttf", False, True)
 
     def _lumatl_open_pipe():
         global _lumatl_pipe
@@ -46,6 +60,10 @@ init -999 python:
     def lumatl_translate(text):
         if not text:
             return text
+        if text in _lumatl_translation_cache:
+            _lumatl_cached = _lumatl_translation_cache.pop(text)
+            _lumatl_translation_cache[text] = _lumatl_cached
+            return _lumatl_cached
         session_token = os.environ.get("LUMATL_SESSION_TOKEN", "")
         pipe = _lumatl_open_pipe()
         if pipe is None:
@@ -61,10 +79,23 @@ init -999 python:
             pipe.write((json.dumps(request, ensure_ascii=False) + "\n").encode("utf-8"))
             response = json.loads(pipe.readline().decode("utf-8"))
             if response.get("protocol") == 1 and response.get("type") == "translation":
-                return response.get("text", text)
+                translated = response.get("text", text)
+                _lumatl_translation_cache[text] = translated
+                if len(_lumatl_translation_cache) > _lumatl_translation_cache_limit:
+                    _lumatl_translation_cache.popitem(last=False)
+                return translated
         except Exception:
             _lumatl_close_pipe()
         return text
 
-    config.say_menu_text_filters.append(lumatl_translate)
-    config.replace_text = lumatl_translate
+    def _lumatl_replace_text(text):
+        _lumatl_translated = lumatl_translate(text)
+        try:
+            if isinstance(_lumatl_translated, unicode):
+                return _lumatl_translated.encode("utf-8")
+        except NameError:
+            pass
+        return _lumatl_translated
+
+    config.say_menu_text_filter = _lumatl_replace_text
+    config.replace_text = _lumatl_replace_text

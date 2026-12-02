@@ -6,7 +6,7 @@ function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
   if (value && typeof value === "object") {
     const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([key]) => key !== "signature")
+      .filter(([key]) => key !== "signature" && key !== "release_signature")
       .sort(([left], [right]) => left.localeCompare(right));
     return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(",")}}`;
   }
@@ -39,19 +39,51 @@ export function verifyManifestSignature(manifest: TranslationPackageManifest, pu
 }
 
 export function signLoaderUpdateManifest(manifest: Omit<LoaderUpdateManifest, "signature">, privateKeyPem: string): LoaderUpdateManifest {
-  const signer = createSign("RSA-SHA256");
-  signer.update(canonicalJson(manifest));
-  signer.end();
-  return { ...manifest, signature: signer.sign(privateKeyPem, "base64") };
+  const { signature: _ignoredSignature, release_signature: _ignoredReleaseSignature, ...unsignedManifest } = manifest as Omit<LoaderUpdateManifest, "signature"> & { signature?: string; release_signature?: string };
+  const sign = (value: unknown): string => {
+    const signer = createSign("RSA-SHA256");
+    signer.update(canonicalJson(value));
+    signer.end();
+    return signer.sign(privateKeyPem, "base64");
+  };
+  const legacyManifest = {
+    channel: unsignedManifest.channel,
+    version: unsignedManifest.version,
+    min_supported_version: unsignedManifest.min_supported_version,
+    download_url: unsignedManifest.download_url,
+    sha256: unsignedManifest.sha256,
+  };
+  return {
+    ...unsignedManifest,
+    // This signature keeps existing 0.1.x clients able to verify the first update.
+    signature: sign(legacyManifest),
+    // New clients separately authenticate metadata used to render release news.
+    release_signature: sign(unsignedManifest),
+  };
 }
 
 export function verifyLoaderUpdateManifest(manifest: LoaderUpdateManifest, publicKeyPem: string): boolean {
-  const { signature, ...unsignedManifest } = manifest;
-  const verifier = createVerify("RSA-SHA256");
-  verifier.update(canonicalJson(unsignedManifest));
-  verifier.end();
   try {
-    return verifier.verify(publicKeyPem, signature, "base64");
+    const { signature, release_signature, ...unsignedManifest } = manifest;
+    const verify = (value: unknown, candidate: string): boolean => {
+      const verifier = createVerify("RSA-SHA256");
+      verifier.update(canonicalJson(value));
+      verifier.end();
+      return verifier.verify(publicKeyPem, candidate, "base64");
+    };
+    const legacyManifest = {
+      channel: unsignedManifest.channel,
+      version: unsignedManifest.version,
+      min_supported_version: unsignedManifest.min_supported_version,
+      download_url: unsignedManifest.download_url,
+      sha256: unsignedManifest.sha256,
+    };
+    const hasReleaseMetadata = unsignedManifest.published_at !== undefined
+      || unsignedManifest.release_summary !== undefined
+      || unsignedManifest.release_notes !== undefined;
+    if (!verify(legacyManifest, signature)) return false;
+    if (release_signature) return verify(unsignedManifest, release_signature);
+    return !hasReleaseMetadata;
   } catch {
     return false;
   }

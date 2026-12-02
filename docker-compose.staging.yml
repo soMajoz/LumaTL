@@ -6,7 +6,7 @@ services:
       POSTGRES_USER: lumatl
       POSTGRES_PASSWORD: ${LUMATL_STAGING_DB_PASSWORD:?set LUMATL_STAGING_DB_PASSWORD}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - lumatl-staging-postgres:/var/lib/postgresql/data
     healthcheck:
@@ -14,33 +14,6 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
-
-  minio:
-    image: quay.io/minio/minio:latest
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: ${LUMATL_STAGING_MINIO_USER:?set LUMATL_STAGING_MINIO_USER}
-      MINIO_ROOT_PASSWORD: ${LUMATL_STAGING_MINIO_PASSWORD:?set LUMATL_STAGING_MINIO_PASSWORD}
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    volumes:
-      - lumatl-staging-minio:/data
-
-  minio-init:
-    image: quay.io/minio/mc:latest
-    depends_on:
-      minio:
-        condition: service_started
-    entrypoint: ["/bin/sh", "-c"]
-    command: >
-      "until mc alias set staging http://minio:9000
-      $$LUMATL_STAGING_MINIO_USER $$LUMATL_STAGING_MINIO_PASSWORD; do sleep 2; done
-      && mc mb --ignore-existing staging/lumatl-artifacts
-      && mc anonymous set none staging/lumatl-artifacts"
-    environment:
-      LUMATL_STAGING_MINIO_USER: ${LUMATL_STAGING_MINIO_USER:?set LUMATL_STAGING_MINIO_USER}
-      LUMATL_STAGING_MINIO_PASSWORD: ${LUMATL_STAGING_MINIO_PASSWORD:?set LUMATL_STAGING_MINIO_PASSWORD}
 
   api:
     build:
@@ -50,8 +23,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
     environment:
       NODE_ENV: production
       LUMATL_HOST: 0.0.0.0
@@ -61,21 +32,19 @@ services:
       LUMATL_ALLOWED_ORIGINS: ${LUMATL_ALLOWED_ORIGINS:-http://localhost:3000,http://tauri.localhost}
       LUMATL_MANIFEST_PUBLIC_KEY: ${LUMATL_MANIFEST_PUBLIC_KEY:?set LUMATL_MANIFEST_PUBLIC_KEY}
       LUMATL_LOADER_UPDATE_PUBLIC_KEY: ${LUMATL_LOADER_UPDATE_PUBLIC_KEY:?set LUMATL_LOADER_UPDATE_PUBLIC_KEY}
+      LUMATL_LOADER_VERSION: ${LUMATL_LOADER_VERSION:-0.1.0}
+      LUMATL_LOADER_UPDATE_MANIFEST: "${LUMATL_LOADER_UPDATE_MANIFEST:-}"
       LUMATL_RENPY_ADAPTER_RELEASE_SHA256: ${LUMATL_RENPY_ADAPTER_RELEASE_SHA256:?set LUMATL_RENPY_ADAPTER_RELEASE_SHA256}
+      LUMATL_RENPY_ADAPTER_PREVIOUS_RELEASE_SHA256: "${LUMATL_RENPY_ADAPTER_PREVIOUS_RELEASE_SHA256:-}"
       LUMATL_BILLING_WEBHOOK_SECRET: ${LUMATL_BILLING_WEBHOOK_SECRET:?set LUMATL_BILLING_WEBHOOK_SECRET}
       LUMATL_METRICS_TOKEN: ${LUMATL_METRICS_TOKEN:?set LUMATL_METRICS_TOKEN}
-      LUMATL_S3_BUCKET: lumatl-artifacts
-      LUMATL_S3_REGION: us-east-1
-      LUMATL_S3_ENDPOINT: http://minio:9000
-      LUMATL_S3_FORCE_PATH_STYLE: "true"
-      # MinIO in local staging has no external KMS. The application-level
-      # AES-GCM envelope still protects the translation data key.
-      LUMATL_S3_SSE: ""
       LUMATL_ARTIFACT_MASTER_KEY: ${LUMATL_ARTIFACT_MASTER_KEY:?set LUMATL_ARTIFACT_MASTER_KEY}
-      AWS_ACCESS_KEY_ID: ${LUMATL_STAGING_MINIO_USER}
-      AWS_SECRET_ACCESS_KEY: ${LUMATL_STAGING_MINIO_PASSWORD}
+      LUMATL_ARTIFACT_ROOT: /data/artifacts
     ports:
-      - "4317:4317"
+      - "127.0.0.1:4317:4317"
+    volumes:
+      # This is the currently active staging artifact store; preserve its name.
+      - lumatl-staging-artifacts:/data/artifacts
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4317/ready').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 10s
@@ -85,4 +54,4 @@ services:
 
 volumes:
   lumatl-staging-postgres:
-  lumatl-staging-minio:
+  lumatl-staging-artifacts:

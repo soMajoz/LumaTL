@@ -1,21 +1,22 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "LumaTL Loader",
-  "version": "0.1.0",
+  "version": "0.8.1",
   "identifier": "app.lumatl.loader",
   "build": {
-    "beforeDevCommand": "pnpm dev -- --host 127.0.0.1",
+    "beforeDevCommand": "pnpm dev --host 127.0.0.1",
     "devUrl": "http://127.0.0.1:5173",
     "beforeBuildCommand": "pnpm build",
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{ "title": "LumaTL Loader", "width": 1280, "height": 820, "minWidth": 960, "minHeight": 640 }],
+    "windows": [{ "title": "LumaTL · Лаунчер", "width": 1280, "height": 820, "minWidth": 960, "minHeight": 640 }],
     "security": { "csp": null }
   },
   "bundle": {
     "active": true,
-    "targets": ["msi", "nsis"],
+    "targets": ["nsis"],
+    "windows": { "nsis": { "installMode": "currentUser", "installerHooks": "./windows/hooks.nsh" } },
     "icon": ["icons/icon.ico"],
     "shortDescription": "Translation loader for the games you already own",
     "longDescription": "LumaTL adds private translations at game launch without distributing original game files."

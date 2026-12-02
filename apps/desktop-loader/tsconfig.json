@@ -1,1 +1,13 @@
-{ "extends": "../../tsconfig.base.json", "compilerOptions": { "jsx": "react-jsx" }, "include": ["src", "vite.config.ts"] }
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "paths": {
+      "@lumatl/shared-types": ["packages/shared-types/src/index.ts"],
+      "@lumatl/renpy-adapter": ["packages/renpy-adapter/src/index.ts"],
+      "react": ["apps/desktop-loader/node_modules/@types/react/index.d.ts"],
+      "react/*": ["apps/desktop-loader/node_modules/@types/react/*"]
+    }
+  },
+  "include": ["src", "vite.config.ts"]
+}

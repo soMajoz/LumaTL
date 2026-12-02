@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createMetrics, recordEvent, recordJobFailure, recordJobSuccess, recordRequest, recordResponse, renderPrometheus } from "../apps/api-server/src/metrics";
+import { createMetrics, metricsCredentialFromHeaders, recordEvent, recordJobFailure, recordJobSuccess, recordRequest, recordResponse, renderPrometheus } from "../apps/api-server/src/metrics";
 
 describe("API metrics", () => {
   it("renders escaped labels, request activity, responses, and domain events", () => {
@@ -39,5 +39,12 @@ describe("API metrics", () => {
     const metrics = createMetrics();
     recordResponse(metrics, "GET", "/health\r\n", 200);
     expect(renderPrometheus(metrics)).toContain('route="/health\\r\\n"');
+  });
+
+  it("extracts both supported scrape credential formats", () => {
+    expect(metricsCredentialFromHeaders({ "x-lumatl-metrics-token": "header-secret" })).toBe("header-secret");
+    expect(metricsCredentialFromHeaders({ authorization: "Bearer bearer-secret" })).toBe("bearer-secret");
+    expect(metricsCredentialFromHeaders({ authorization: "Basic not-supported" })).toBeUndefined();
+    expect(metricsCredentialFromHeaders({ "x-lumatl-metrics-token": ["ambiguous"] })).toBeUndefined();
   });
 });

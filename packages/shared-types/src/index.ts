@@ -20,7 +20,22 @@ export type LoaderUpdateManifest = {
   min_supported_version: string;
   download_url: string;
   sha256: string;
+  published_at?: string;
+  release_summary?: string;
+  release_notes?: string[];
+  /** Signature covering release notes and all current manifest fields. */
+  release_signature?: string;
   signature: string;
+};
+
+export type ProductUpdateNews = {
+  id: string;
+  product: "website" | "launcher";
+  version: string;
+  title: string;
+  summary: string;
+  changes: string[];
+  published_at: string;
 };
 
 export const deviceStatuses = ["active", "revoked"] as const;
@@ -163,9 +178,21 @@ export type ReleaseWorkflowInput = {
   actor: ReleaseWorkflowActor;
 };
 
+export const profileAvatarIds = [
+  "cat", "dog", "rabbit", "bird", "fish", "moon", "sun", "star", "orbit", "cloud-moon",
+  "gamepad", "rocket", "ghost", "sparkles", "gem", "heart", "leaf", "flower", "flame", "shield",
+] as const;
+export type ProfileAvatarId = (typeof profileAvatarIds)[number];
+
+export function isProfileAvatarId(value: unknown): value is ProfileAvatarId {
+  return typeof value === "string" && profileAvatarIds.includes(value as ProfileAvatarId);
+}
+
 export type AuthenticatedUser = {
   id: string;
   email: string;
+  email_verified: boolean;
+  profile_avatar_id?: ProfileAvatarId | null;
   subscription_tier: SubscriptionTier;
   subscription_status: SubscriptionStatus;
   subscription_ends_at?: string;
@@ -242,7 +269,7 @@ export type ProviderLaunchGrant = {
   provider_session_token: string;
 };
 
-export const gameSourceTypes = ["official_store", "developer", "publisher", "project", "other"] as const;
+export const gameSourceTypes = ["download", "official_store", "developer", "publisher", "project", "other"] as const;
 export type GameSourceType = (typeof gameSourceTypes)[number];
 
 export const gameSourceStatuses = ["pending", "approved", "rejected", "archived"] as const;
@@ -272,6 +299,27 @@ export type GameSource = {
 export const bugReportStatuses = ["new", "triaged", "in_progress", "needs_info", "fixed", "released", "duplicate", "wont_fix"] as const;
 export type BugReportStatus = (typeof bugReportStatuses)[number];
 
+export const bugReportCategories = [
+  "missing_translation",
+  "translation_error",
+  "translation_not_applied",
+  "game_wont_launch",
+  "folder_selection",
+  "after_update",
+  "other",
+] as const;
+export type BugReportCategory = (typeof bugReportCategories)[number];
+
+export type BugReportAttachment = {
+  id: string;
+  file_name: string;
+  mime_type: "image/png" | "image/jpeg" | "image/webp";
+  size_bytes: number;
+  sha256: string;
+  created_at: string;
+  message_id?: string;
+};
+
 export type BugReport = {
   id: string;
   game_id: string;
@@ -286,12 +334,27 @@ export type BugReport = {
   translated_text?: string;
   translation_key?: string;
   diagnostic_consent: boolean;
+  category?: BugReportCategory;
+  assigned_user_id?: string;
+  archived_at?: string;
+  archived_by_user_id?: string;
+  attachments?: BugReportAttachment[];
   created_at: string;
   updated_at?: string;
 };
 
+export type BugReportMessage = {
+  id: string;
+  report_id: string;
+  author_user_id: string;
+  visibility: "public" | "internal";
+  body: string;
+  created_at: string;
+  attachments?: BugReportAttachment[];
+};
+
 const bugReportTransitions: Readonly<Record<BugReportStatus, readonly BugReportStatus[]>> = {
-  new: ["triaged", "duplicate", "wont_fix"],
+  new: ["triaged", "in_progress", "duplicate", "wont_fix"],
   triaged: ["in_progress", "needs_info", "duplicate", "wont_fix"],
   in_progress: ["needs_info", "fixed", "duplicate", "wont_fix"],
   needs_info: ["triaged", "in_progress", "duplicate", "wont_fix"],
@@ -313,7 +376,7 @@ export type BugReportAssignment = {
 
 export type BugReportNotification = {
   user_id: string;
-  kind: "bug_report";
+  kind: "bug_report" | "bug_report_reply" | "bug_report_status";
   game_id: string;
   report_id: string;
 };
@@ -393,10 +456,13 @@ export function routeBugReportNotifications(
   assignments: readonly BugReportAssignment[],
 ): BugReportNotification[] {
   const notifications = new Map<string, BugReportNotification>();
+  const category = report.category ?? "other";
+  const translationIssue = ["missing_translation", "translation_error", "translation_not_applied"].includes(category);
+  const eligibleRoles = translationIssue ? ["translator", "publisher"] : ["moderator"];
   for (const assignment of assignments
-    .filter((assignment) => assignment.game_id === report.game_id)
+    .filter((assignment) => !translationIssue && assignment.roles.includes("moderator") || assignment.game_id === report.game_id)
     .filter((assignment) => assignment.user_id !== report.reporter_user_id)
-    .filter((assignment) => assignment.roles.some((role) => ["translator", "publisher", "reviewer"].includes(role)))) {
+    .filter((assignment) => assignment.roles.some((role) => eligibleRoles.includes(role)))) {
     notifications.set(`${assignment.user_id}:${report.id}`, {
       user_id: assignment.user_id,
       kind: "bug_report",
@@ -595,6 +661,8 @@ export type TranslationPackageManifest = {
 export type GameSummary = {
   id: string;
   title: string;
+  author: string;
+  description: string;
   slug: string;
   engine: EngineId;
   adapter_id?: string;
@@ -605,8 +673,36 @@ export type GameSummary = {
   subscription_tier: SubscriptionTier;
   status: "published" | "draft" | "archived";
   translation_version: string;
+  artwork?: GameArtwork;
   installed?: boolean;
   update_available?: boolean;
+};
+
+export const gameArtworkAssetKinds = ["shared", "spotlight", "website", "card", "portrait"] as const;
+export type GameArtworkAssetKind = (typeof gameArtworkAssetKinds)[number];
+export const gameArtworkPlacements = ["spotlight", "website", "card", "portrait"] as const;
+export type GameArtworkPlacementKind = (typeof gameArtworkPlacements)[number];
+export type GameArtworkPosition = { asset: GameArtworkAssetKind; x: number; y: number };
+export type GameArtworkAsset = {
+  path: string;
+  mime_type: "image/png" | "image/jpeg" | "image/webp";
+  size_bytes: number;
+  width: number;
+  height: number;
+  sha256: string;
+};
+export type GameArtwork = {
+  assets: Partial<Record<GameArtworkAssetKind, GameArtworkAsset>>;
+  placements: Record<GameArtworkPlacementKind, GameArtworkPosition>;
+};
+
+export type GameActivityStats = {
+  game_id: string;
+  unique_players: number;
+  total_opens: number;
+  playtime_seconds: number;
+  user_opens: number;
+  user_playtime_seconds: number;
 };
 
 export function tierRank(tier: SubscriptionTier): number {

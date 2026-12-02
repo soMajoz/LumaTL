@@ -50,6 +50,19 @@ describe("release workflow API", () => {
       payload: encrypted.payload,
       signature: "test-signature",
     };
+    const mismatchedVersion = await app.inject({
+      method: "POST",
+      url: `/releases/${releaseId}/artifact`,
+      headers: { authorization: `Bearer ${publisher.access_token}` },
+      payload: {
+        manifest: { ...manifest, package_version: "3.9.9" },
+        ciphertext_base64: encrypted.ciphertext.toString("base64url"),
+        data_key_base64: dataKey.toString("base64url"),
+      },
+    });
+    expect(mismatchedVersion.statusCode).toBe(400);
+    expect(mismatchedVersion.json().details).toContain("manifest package version does not match release translation version");
+
     const uploadedArtifact = await app.inject({
       method: "POST",
       url: `/releases/${releaseId}/artifact`,
@@ -136,6 +149,10 @@ describe("release workflow API", () => {
     });
     expect(published.statusCode).toBe(200);
     expect(published.json().release.status).toBe("published");
+
+    const anonymousSelection = await app.inject({ method: "GET", url: "/games/game-aurora/translation?version=3" });
+    expect(anonymousSelection.statusCode).toBe(200);
+    expect(anonymousSelection.json().selection).toMatchObject({ release: null, reason: "no_entitled_release" });
 
     const withdrawRequest = await app.inject({
       method: "POST",

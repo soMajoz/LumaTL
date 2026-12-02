@@ -1,0 +1,87 @@
+# Public-site overlay for docker-compose.staging.yml.
+# Reuses its PostgreSQL and encrypted local artifact volume; do not run as a
+# standalone stack or change the Compose project name during deployment.
+services:
+  postgres:
+    restart: unless-stopped
+
+  api:
+    restart: unless-stopped
+    environment:
+      LUMATL_ALLOWED_ORIGINS: https://lumatl.ru,https://www.lumatl.ru,https://admin.lumatl.ru,http://tauri.localhost
+      LUMATL_PUBLIC_REGISTRATION_ENABLED: "true"
+      LUMATL_TRUST_PROXY: "true"
+      LUMATL_SMTP_HOST: ${LUMATL_SMTP_HOST:?set LUMATL_SMTP_HOST}
+      LUMATL_SMTP_PORT: ${LUMATL_SMTP_PORT:?set LUMATL_SMTP_PORT}
+      LUMATL_SMTP_USER: ${LUMATL_SMTP_USER:?set LUMATL_SMTP_USER}
+      LUMATL_SMTP_PASSWORD: ${LUMATL_SMTP_PASSWORD:?set LUMATL_SMTP_PASSWORD}
+      LUMATL_SMTP_FROM: no-reply@lumatl.ru
+      LUMATL_PUBLIC_URL: https://lumatl.ru
+      LUMATL_ADMIN_URL: https://admin.lumatl.ru
+
+  website:
+    build:
+      context: .
+      dockerfile: apps/web-site/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      LUMATL_API_URL: http://api:4317
+    expose:
+      - "3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  admin:
+    build:
+      context: .
+      dockerfile: apps/admin-panel/Dockerfile
+      args:
+        NEXT_PUBLIC_LUMATL_API_URL: https://api.lumatl.ru
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      LUMATL_API_URL: http://api:4317
+    expose:
+      - "3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      website:
+        condition: service_healthy
+      admin:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      CADDY_ACME_EMAIL: ${CADDY_ACME_EMAIL:?set CADDY_ACME_EMAIL}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./downloads:/srv/downloads:ro
+      - lumatl-production-caddy-data:/data
+      - lumatl-production-caddy-config:/config
+
+volumes:
+  lumatl-production-caddy-data:
+  lumatl-production-caddy-config:

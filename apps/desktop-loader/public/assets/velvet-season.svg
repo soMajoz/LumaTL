@@ -1,0 +1,18 @@
+<svg width="700" height="920" viewBox="0 0 700 920" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="velvet" x1="70" y1="28" x2="635" y2="899" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#3C172F"/>
+      <stop offset=".5" stop-color="#8A3859"/>
+      <stop offset="1" stop-color="#F0AA83"/>
+    </linearGradient>
+  </defs>
+  <rect width="700" height="920" rx="28" fill="url(#velvet)"/>
+  <path d="M-21 376C143 281 250 304 337 421C431 547 527 585 726 476" stroke="#F7CFAB" stroke-opacity=".42" stroke-width="18"/>
+  <path d="M-21 430C143 335 250 358 337 475C431 601 527 639 726 530" stroke="#F7CFAB" stroke-opacity=".18" stroke-width="72"/>
+  <circle cx="539" cy="185" r="87" fill="#F7CFAB" fill-opacity=".86"/>
+  <circle cx="539" cy="185" r="53" stroke="#3C172F" stroke-opacity=".6" stroke-width="2"/>
+  <text x="60" y="696" fill="#F8EBD9" font-family="Georgia, serif" font-size="62">Velvet</text>
+  <text x="60" y="757" fill="#F8EBD9" font-family="Georgia, serif" font-size="62">Season</text>
+  <text x="63" y="820" fill="#F7CFAB" font-family="Arial, sans-serif" font-size="16" letter-spacing="5">A STORY IN THREE ACTS</text>
+  <text x="63" y="862" fill="#F7CFAB" font-family="monospace" font-size="13" letter-spacing="3">PREMIUM / RU</text>
+</svg>

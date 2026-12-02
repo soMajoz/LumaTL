@@ -1,10 +1,80 @@
+import { randomUUID } from "node:crypto";
 import type { AuthStore, AuthUserRecord } from "../auth.js";
 import { hashOpaqueToken } from "../auth.js";
 import type { DeviceRecord, LaunchJournalEntry, LaunchSession, StaffTitleScope, SubscriptionEvent, SubscriptionStatus, SubscriptionTier, SystemRole } from "@lumatl/shared-types";
-import { withTransaction, type TransactionClient } from "./transaction.js";
+import type { ProfileAvatarId } from "@lumatl/shared-types";
+import { withTransaction, type QueryRunner, type TransactionClient } from "./transaction.js";
 import { insertLaunchJournal } from "./installation-repository.js";
+import { insertAuditEvent } from "./audit-repository.js";
 
 export type AuthRepositoryClient = TransactionClient;
+
+export type PersistentAdminUser = {
+  id: string;
+  email: string;
+  account_active: boolean;
+  email_verified: boolean;
+  roles: SystemRole[];
+  assigned_game_ids: string[];
+  title_scopes: StaffTitleScope[];
+  subscription_tier: SubscriptionTier;
+  subscription_status: SubscriptionStatus;
+};
+
+export async function listPersistentAdminUsers(client: AuthRepositoryClient): Promise<PersistentAdminUser[]> {
+  const result = await client.query(`
+    SELECT u.id, u.email, u.active, u.email_verified_at,
+           COALESCE(
+             (SELECT array_agg(user_role.role ORDER BY user_role.role)
+                FROM user_roles user_role
+               WHERE user_role.user_id = u.id),
+             ARRAY['customer']::text[]
+           ) AS roles,
+           COALESCE(
+             (SELECT json_agg(json_build_object('game_id', scope.game_id, 'role', scope.role)
+                              ORDER BY scope.game_id, scope.role)
+                FROM (
+                  SELECT game_id, role
+                    FROM staff_title_scopes
+                   WHERE user_id = u.id AND status = 'active'
+                  UNION
+                  SELECT game_id, 'publisher' AS role
+                    FROM publisher_title_scopes
+                   WHERE publisher_id = u.id AND status = 'active'
+                ) scope),
+             '[]'::json
+           ) AS title_scopes,
+           subscription.tier, subscription.status
+      FROM users u
+      LEFT JOIN LATERAL (
+        SELECT tier, status
+          FROM subscriptions
+         WHERE user_id = u.id
+         ORDER BY updated_at DESC
+         LIMIT 1
+      ) subscription ON TRUE
+     ORDER BY u.created_at DESC, u.id
+  `);
+
+  return result.rows.map((row) => {
+    const roles = Array.isArray(row.roles) ? row.roles as SystemRole[] : ["customer" as SystemRole];
+    const titleScopes = Array.isArray(row.title_scopes)
+      ? row.title_scopes as StaffTitleScope[]
+      : [];
+    const activeTitleScopes = titleScopes.filter((scope) => roles.includes(scope.role));
+    return {
+      id: String(row.id),
+      email: String(row.email),
+      account_active: Boolean(row.active),
+      email_verified: row.email_verified_at !== null && row.email_verified_at !== undefined,
+      roles,
+      assigned_game_ids: [...new Set(activeTitleScopes.map((scope) => scope.game_id))],
+      title_scopes: activeTitleScopes,
+      subscription_tier: (row.tier ?? "free") as SubscriptionTier,
+      subscription_status: (row.status ?? "cancelled") as SubscriptionStatus,
+    };
+  });
+}
 
 function iso(value: unknown): string {
   return new Date(String(value)).toISOString();
@@ -13,7 +83,7 @@ function iso(value: unknown): string {
 export async function loadAuthStore(client: AuthRepositoryClient, store: AuthStore): Promise<void> {
   const [users, roles, scopes, devices, refreshTokens, launchSessions, revokedSessions] = await Promise.all([
     client.query(`
-      SELECT u.id, u.email, u.password_hash, u.active,
+      SELECT u.id, u.email, u.password_hash, u.active, u.email_verified_at, u.profile_avatar_id, u.auth_version,
              s.tier, s.status, s.ends_at
         FROM users u
         LEFT JOIN LATERAL (
@@ -23,7 +93,6 @@ export async function loadAuthStore(client: AuthRepositoryClient, store: AuthSto
            ORDER BY updated_at DESC
            LIMIT 1
         ) s ON TRUE
-       WHERE u.active = TRUE
        ORDER BY u.id
     `),
     client.query("SELECT user_id, role FROM user_roles ORDER BY user_id, role"),
@@ -72,7 +141,11 @@ export async function loadAuthStore(client: AuthRepositoryClient, store: AuthSto
     const user: AuthUserRecord = {
       id,
       email: String(row.email),
+      active: Boolean(row.active),
+      email_verified: row.email_verified_at === undefined ? true : Boolean(row.email_verified_at),
+      profile_avatar_id: row.profile_avatar_id == null ? null : row.profile_avatar_id as ProfileAvatarId,
       password_hash: String(row.password_hash),
+      auth_version: Number(row.auth_version ?? 0),
       subscription_tier: (row.tier ?? "free") as SubscriptionTier,
       subscription_status: (row.status ?? "cancelled") as SubscriptionStatus,
       subscription_ends_at: row.ends_at ? new Date(String(row.ends_at)).toISOString() : undefined,
@@ -135,8 +208,8 @@ export async function loadAuthStore(client: AuthRepositoryClient, store: AuthSto
 export async function insertUser(client: AuthRepositoryClient, user: AuthUserRecord): Promise<void> {
   await withTransaction(client, async (runner) => {
     await runner.query(
-      "INSERT INTO users (id, email, password_hash, active) VALUES ($1, $2, $3, TRUE)",
-      [user.id, user.email, user.password_hash],
+      "INSERT INTO users (id, email, password_hash, active, email_verified_at) VALUES ($1, $2, $3, TRUE, $4)",
+      [user.id, user.email, user.password_hash, user.email_verified ? new Date().toISOString() : null],
     );
     await runner.query("INSERT INTO user_roles (user_id, role) VALUES ($1, $2)", [user.id, user.roles[0] ?? "customer"]);
     await runner.query(
@@ -144,6 +217,14 @@ export async function insertUser(client: AuthRepositoryClient, user: AuthUserRec
       [`subscription-${user.id}`, user.id, user.subscription_tier, user.subscription_status],
     );
   });
+}
+
+export async function updateProfileAvatar(client: AuthRepositoryClient, userId: string, avatarId: ProfileAvatarId | null): Promise<boolean> {
+  const result = await client.query(
+    "UPDATE users SET profile_avatar_id = $2, updated_at = NOW() WHERE id = $1 RETURNING id",
+    [userId, avatarId],
+  );
+  return result.rows.length > 0;
 }
 
 export async function insertRefreshToken(client: AuthRepositoryClient, token: string, record: { user_id: string; device_id: string; expires_at: number }): Promise<void> {
@@ -271,9 +352,10 @@ export async function isAccessSessionActive(
 
 export async function loadAccessSessionState(
   client: AuthRepositoryClient,
-  input: { userId: string; deviceId: string; sessionId: string },
+  input: { userId: string; deviceId: string; sessionId: string; authVersion?: number },
 ): Promise<{
   active: boolean;
+  auth_version?: number;
   subscription_tier: SubscriptionTier;
   subscription_status: SubscriptionStatus;
   subscription_ends_at?: string;
@@ -281,7 +363,7 @@ export async function loadAccessSessionState(
   title_scopes: StaffTitleScope[];
 } | null> {
   const result = await client.query(
-    `SELECT subscription.tier, subscription.status, subscription.ends_at,
+    `SELECT u.email_verified_at, u.auth_version, subscription.tier, subscription.status, subscription.ends_at,
             COALESCE(
               (SELECT array_agg(role ORDER BY role) FROM user_roles WHERE user_id = u.id),
               ARRAY['customer']::text[]
@@ -310,6 +392,7 @@ export async function loadAccessSessionState(
        ) subscription ON TRUE
       WHERE u.id = $1
         AND u.active = TRUE
+        AND u.email_verified_at IS NOT NULL
         AND d.id = $2
         AND d.status = 'active'
         AND subscription.status = 'active'
@@ -318,8 +401,11 @@ export async function loadAccessSessionState(
           SELECT 1
             FROM revoked_access_sessions revoked
            WHERE revoked.session_id = $3
-        )`,
-    [input.userId, input.deviceId, input.sessionId],
+        )
+        ${input.authVersion === undefined ? "" : "AND u.auth_version = $4"}`,
+    input.authVersion === undefined
+      ? [input.userId, input.deviceId, input.sessionId]
+      : [input.userId, input.deviceId, input.sessionId, input.authVersion],
   );
   const row = result.rows[0];
   if (!row) return null;
@@ -328,7 +414,9 @@ export async function loadAccessSessionState(
   const roles: SystemRole[] = Array.isArray(row.roles) ? row.roles as SystemRole[] : ["customer"];
   const titleScopes = Array.isArray(row.title_scopes) ? row.title_scopes as StaffTitleScope[] : [];
   return {
-    active: subscriptionStatus === "active" && (!endsAt || Date.parse(endsAt) > Date.now()),
+    active: subscriptionStatus === "active"
+      && (!endsAt || Date.parse(endsAt) > Date.now()),
+    ...(row.auth_version === undefined ? {} : { auth_version: Number(row.auth_version) }),
     subscription_tier: row.tier as SubscriptionTier,
     subscription_status: subscriptionStatus,
     ...(endsAt ? { subscription_ends_at: endsAt } : {}),
@@ -344,6 +432,8 @@ export async function loadLoginState(
   user_id: string;
   email: string;
   password_hash: string;
+  auth_version: number;
+  email_verified: boolean;
   subscription_tier: SubscriptionTier;
   subscription_status: SubscriptionStatus;
   subscription_ends_at?: string;
@@ -351,7 +441,7 @@ export async function loadLoginState(
   title_scopes: Array<{ game_id: string; role: "translator" | "publisher" | "reviewer" }>;
 } | null> {
   const result = await client.query(
-    `SELECT u.id, u.email, u.password_hash,
+    `SELECT u.id, u.email, u.password_hash, u.email_verified_at, u.auth_version,
             subscription.tier, subscription.status, subscription.ends_at,
             COALESCE(
               (SELECT array_agg(role ORDER BY role) FROM user_roles WHERE user_id = u.id),
@@ -394,12 +484,314 @@ export async function loadLoginState(
     user_id: String(row.id),
     email: String(row.email),
     password_hash: String(row.password_hash),
+    auth_version: Number(row.auth_version ?? 0),
+    email_verified: row.email_verified_at === undefined ? true : Boolean(row.email_verified_at),
     subscription_tier: row.tier as SubscriptionTier,
     subscription_status: row.status as SubscriptionStatus,
     ...(endsAt ? { subscription_ends_at: endsAt } : {}),
     roles,
     title_scopes: titleScopes,
   };
+}
+
+export async function insertPublicUser(
+  client: AuthRepositoryClient,
+  user: AuthUserRecord,
+  verificationTokenHash: string,
+  verificationExpiresAt: string,
+): Promise<void> {
+  await withTransaction(client, async (runner) => {
+    await runner.query(
+      `INSERT INTO users (id, email, password_hash, active, email_verified_at)
+       VALUES ($1, $2, $3, TRUE, NULL)`,
+      [user.id, user.email, user.password_hash],
+    );
+    await runner.query(
+      "INSERT INTO user_roles (user_id, role) VALUES ($1, 'customer')",
+      [user.id],
+    );
+    await runner.query(
+      "INSERT INTO subscriptions (id, user_id, tier, status, starts_at) VALUES ($1, $2, 'free', 'active', NOW())",
+      [`subscription-${user.id}`, user.id],
+    );
+    await runner.query(
+      `INSERT INTO email_verification_tokens (token_hash, user_id, expires_at)
+       VALUES ($1, $2, $3)`,
+      [verificationTokenHash, user.id, verificationExpiresAt],
+    );
+  });
+}
+
+export async function createEmailVerificationToken(
+  client: AuthRepositoryClient,
+  userId: string,
+  tokenHash: string,
+  expiresAt: string,
+): Promise<void> {
+  await withTransaction(client, async (runner) => {
+    await runner.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`email-verification:${userId}`]);
+    await runner.query(
+      "UPDATE email_verification_tokens SET used_at = NOW() WHERE user_id = $1 AND used_at IS NULL",
+      [userId],
+    );
+    await runner.query(
+      "INSERT INTO email_verification_tokens (token_hash, user_id, expires_at) VALUES ($1, $2, $3)",
+      [tokenHash, userId, expiresAt],
+    );
+  });
+}
+
+export async function consumeEmailVerificationToken(
+  client: AuthRepositoryClient,
+  tokenHash: string,
+): Promise<string | null> {
+  return withTransaction(client, async (runner) => {
+    const result = await runner.query(
+      `UPDATE email_verification_tokens
+          SET used_at = NOW()
+        WHERE token_hash = $1 AND used_at IS NULL AND expires_at > NOW()
+      RETURNING user_id`,
+      [tokenHash],
+    );
+    const userId = result.rows[0]?.user_id;
+    if (!userId) return null;
+    await runner.query(
+      "UPDATE users SET email_verified_at = COALESCE(email_verified_at, NOW()), updated_at = NOW() WHERE id = $1",
+      [userId],
+    );
+    return String(userId);
+  });
+}
+
+export async function loadAccountByEmail(
+  client: AuthRepositoryClient,
+  email: string,
+): Promise<{ id: string; email: string; email_verified: boolean } | null> {
+  const result = await client.query(
+    `SELECT id, email, email_verified_at
+       FROM users
+      WHERE active = TRUE AND LOWER(email) = LOWER($1)
+      LIMIT 1`,
+    [email],
+  );
+  const row = result.rows[0];
+  return row
+    ? { id: String(row.id), email: String(row.email), email_verified: row.email_verified_at === undefined ? true : Boolean(row.email_verified_at) }
+    : null;
+}
+
+export async function createPasswordResetToken(
+  client: AuthRepositoryClient,
+  userId: string,
+  tokenHash: string,
+  expiresAt: string,
+): Promise<void> {
+  await withTransaction(client, async (runner) => {
+    await runner.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`password-reset:${userId}`]);
+    await runner.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [userId]);
+    await runner.query(
+      "UPDATE password_reset_tokens SET used_at = NOW() WHERE user_id = $1 AND used_at IS NULL",
+      [userId],
+    );
+    await runner.query(
+      "INSERT INTO password_reset_tokens (token_hash, user_id, expires_at) VALUES ($1, $2, $3)",
+      [tokenHash, userId, expiresAt],
+    );
+  });
+}
+
+async function closeActiveLaunchSessionsForPasswordChange(
+  runner: QueryRunner,
+  userId: string,
+  reason: "password_reset" | "password_changed",
+  closedAt: string,
+): Promise<void> {
+  const sessions = await runner.query(
+    `UPDATE launch_sessions
+        SET status = 'closed',
+            expires_at = $2,
+            closed_at = $2,
+            provider_token_hash = NULL,
+            artifact_issued_at = NULL
+      WHERE user_id = $1 AND status = 'active'
+      RETURNING id`,
+    [userId, closedAt],
+  );
+  for (const row of sessions.rows) {
+    await insertLaunchJournal(runner, {
+      id: `journal-${randomUUID()}`,
+      launch_session_id: String(row.id),
+      user_id: userId,
+      stage: "session_closed",
+      details: { reason },
+      created_at: closedAt,
+    });
+  }
+}
+
+export async function consumePasswordResetToken(
+  client: AuthRepositoryClient,
+  tokenHash: string,
+  passwordHash: string,
+): Promise<{ user_id: string; auth_version: number } | null> {
+  return withTransaction(client, async (runner) => {
+    const account = await runner.query(
+      "SELECT id FROM users WHERE active = TRUE AND email_verified_at IS NOT NULL AND id = (SELECT user_id FROM password_reset_tokens WHERE token_hash = $1) FOR UPDATE",
+      [tokenHash],
+    );
+    if (account.rows.length === 0) return null;
+    const result = await runner.query(
+      `UPDATE password_reset_tokens
+          SET used_at = NOW()
+        WHERE token_hash = $1 AND used_at IS NULL AND expires_at > NOW()
+      RETURNING user_id`,
+      [tokenHash],
+    );
+    const userId = result.rows[0]?.user_id;
+    if (!userId) return null;
+    const updated = await runner.query(
+      "UPDATE users SET password_hash = $1, auth_version = auth_version + 1, updated_at = NOW() WHERE id = $2 AND active = TRUE AND email_verified_at IS NOT NULL RETURNING auth_version",
+      [passwordHash, userId],
+    );
+    if (updated.rows.length === 0) throw new Error("password reset account became inactive");
+    await runner.query(
+      "UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL",
+      [userId],
+    );
+    await closeActiveLaunchSessionsForPasswordChange(runner, String(userId), "password_reset", new Date().toISOString());
+    return { user_id: String(userId), auth_version: Number(updated.rows[0].auth_version) };
+  });
+}
+
+export async function updatePassword(
+  client: AuthRepositoryClient,
+  userId: string,
+  passwordHash: string,
+): Promise<number> {
+  return withTransaction(client, async (runner) => {
+    const account = await runner.query(
+      "SELECT id FROM users WHERE id = $1 AND active = TRUE AND email_verified_at IS NOT NULL FOR UPDATE",
+      [userId],
+    );
+    if (account.rows.length === 0) throw new Error("password change account became inactive");
+    const updated = await runner.query(
+      "UPDATE users SET password_hash = $1, auth_version = auth_version + 1, updated_at = NOW() WHERE id = $2 AND active = TRUE AND email_verified_at IS NOT NULL RETURNING auth_version",
+      [passwordHash, userId],
+    );
+    if (updated.rows.length === 0) throw new Error("password change account became inactive");
+    await runner.query(
+      "UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL",
+      [userId],
+    );
+    await closeActiveLaunchSessionsForPasswordChange(runner, userId, "password_changed", new Date().toISOString());
+    return Number(updated.rows[0].auth_version);
+  });
+}
+
+export async function loadAccountDevices(
+  client: AuthRepositoryClient,
+  userId: string,
+): Promise<DeviceRecord[]> {
+  const result = await client.query(
+    `SELECT id, user_id, name, fingerprint, status, first_seen_at, last_seen_at
+       FROM devices
+      WHERE user_id = $1
+      ORDER BY last_seen_at DESC`,
+    [userId],
+  );
+  return result.rows.map((row) => ({
+    id: String(row.id),
+    user_id: String(row.user_id),
+    name: String(row.name),
+    fingerprint: String(row.fingerprint),
+    status: row.status as DeviceRecord["status"],
+    first_seen_at: iso(row.first_seen_at),
+    last_seen_at: iso(row.last_seen_at),
+  }));
+}
+
+export async function revokeAccountDevice(
+  client: AuthRepositoryClient,
+  input: {
+    userId: string;
+    deviceId: string;
+    at: string;
+    auditId: string;
+  },
+): Promise<string[] | null> {
+  return withTransaction(client, async (runner) => {
+    const revoked = await runner.query(
+      `UPDATE devices
+          SET status = 'revoked', last_seen_at = $3
+        WHERE id = $1 AND user_id = $2
+      RETURNING id`,
+      [input.deviceId, input.userId, input.at],
+    );
+    if (revoked.rows.length === 0) return null;
+    await runner.query(
+      "UPDATE refresh_tokens SET revoked_at = NOW() WHERE device_id = $1 AND revoked_at IS NULL",
+      [input.deviceId],
+    );
+    const sessions = await runner.query(
+      `UPDATE launch_sessions
+          SET status = 'closed',
+              expires_at = $3,
+              closed_at = $3,
+              provider_token_hash = NULL,
+              artifact_issued_at = NULL
+        WHERE device_id = $1 AND user_id = $2 AND status = 'active'
+      RETURNING id`,
+      [input.deviceId, input.userId, input.at],
+    );
+    const sessionIds = sessions.rows.map((row) => String(row.id));
+    for (const sessionId of sessionIds) {
+      await insertLaunchJournal(runner, {
+        id: `journal-${randomUUID()}`,
+        launch_session_id: sessionId,
+        user_id: input.userId,
+        stage: "session_closed",
+        details: { reason: "device_revoked" },
+        created_at: input.at,
+      });
+    }
+    await insertAuditEvent(runner, {
+      id: input.auditId,
+      actor_id: input.userId,
+      event_type: "device_revoked",
+      target_type: "device",
+      target_id: input.deviceId,
+      details: {},
+    });
+    return sessionIds;
+  });
+}
+
+export async function loadAccountInstallations(
+  client: AuthRepositoryClient,
+  userId: string,
+): Promise<import("@lumatl/shared-types").GameInstallation[]> {
+  const result = await client.query(
+    `SELECT id, user_id, device_id, game_id, path, executable_path, detected_version,
+            fingerprint, status, last_verified_at, created_at, updated_at
+       FROM game_installations
+      WHERE user_id = $1
+      ORDER BY updated_at DESC`,
+    [userId],
+  );
+  return result.rows.map((row) => ({
+    id: String(row.id),
+    user_id: String(row.user_id),
+    device_id: String(row.device_id),
+    game_id: String(row.game_id),
+    path: String(row.path),
+    executable_path: String(row.executable_path),
+    detected_version: String(row.detected_version),
+    fingerprint: String(row.fingerprint),
+    status: row.status as import("@lumatl/shared-types").GameInstallation["status"],
+    last_verified_at: iso(row.last_verified_at),
+    created_at: iso(row.created_at),
+    updated_at: iso(row.updated_at),
+  }));
 }
 
 export async function loadRefreshTokenState(
@@ -412,10 +804,12 @@ export async function loadRefreshTokenState(
   expires_at: number;
   subscription_tier: SubscriptionTier;
   subscription_status: SubscriptionStatus;
+  auth_version: number;
   subscription_ends_at?: string;
 } | null> {
   const result = await client.query(
     `SELECT rt.user_id, rt.device_id, rt.expires_at,
+            u.email_verified_at, u.auth_version,
             d.id AS persisted_device_id, d.name AS device_name,
             d.fingerprint AS device_fingerprint, d.status AS device_status,
             d.first_seen_at, d.last_seen_at,
@@ -434,6 +828,7 @@ export async function loadRefreshTokenState(
         AND rt.revoked_at IS NULL
         AND rt.expires_at > NOW()
         AND u.active = TRUE
+        AND u.email_verified_at IS NOT NULL
         AND d.status = 'active'
         AND subscription.status = 'active'
         AND (subscription.ends_at IS NULL OR subscription.ends_at > NOW())`,
@@ -457,6 +852,7 @@ export async function loadRefreshTokenState(
     expires_at: Date.parse(iso(row.expires_at)),
     subscription_tier: row.tier as SubscriptionTier,
     subscription_status: row.status as SubscriptionStatus,
+    auth_version: Number(row.auth_version ?? 0),
     ...(endsAt ? { subscription_ends_at: endsAt } : {}),
   };
 }
@@ -508,6 +904,27 @@ export async function setUserRole(client: AuthRepositoryClient, userId: string, 
   } else {
     await client.query("DELETE FROM user_roles WHERE user_id = $1 AND role = $2", [userId, role]);
   }
+}
+
+export async function setUserActive(client: AuthRepositoryClient, userId: string, active: boolean): Promise<number | null> {
+  return withTransaction(client, async (runner) => {
+    const updated = await runner.query(
+      "UPDATE users SET active = $2, auth_version = auth_version + 1, updated_at = NOW() WHERE id = $1 RETURNING auth_version",
+      [userId, active],
+    );
+    if (updated.rows.length === 0) return null;
+    if (!active) {
+      await runner.query("UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL", [userId]);
+      await runner.query(
+        `UPDATE launch_sessions
+            SET status = 'closed', expires_at = NOW(), closed_at = NOW(),
+                provider_token_hash = NULL, artifact_issued_at = NULL
+          WHERE user_id = $1 AND status = 'active'`,
+        [userId],
+      );
+    }
+    return Number(updated.rows[0].auth_version);
+  });
 }
 
 export async function setTitleScope(client: AuthRepositoryClient, userId: string, gameId: string, role: "translator" | "publisher" | "reviewer", enabled: boolean): Promise<void> {
@@ -631,4 +1048,20 @@ export async function cleanupAuthState(client: AuthRepositoryClient, refreshRete
     );
     return { refresh_tokens: refreshTokens.rows.length, revoked_sessions: revokedSessions.rows.length };
   });
+}
+
+export async function cleanupAccountAuthTokens(client: AuthRepositoryClient): Promise<number> {
+  const result = await client.query(`
+    DELETE FROM email_verification_tokens
+     WHERE expires_at < NOW() - INTERVAL '30 days'
+        OR used_at < NOW() - INTERVAL '30 days'
+    RETURNING token_hash
+  `);
+  const reset = await client.query(`
+    DELETE FROM password_reset_tokens
+     WHERE expires_at < NOW() - INTERVAL '30 days'
+        OR used_at < NOW() - INTERVAL '30 days'
+    RETURNING token_hash
+  `);
+  return result.rows.length + reset.rows.length;
 }

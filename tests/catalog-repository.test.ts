@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createCatalogStore, insertGameWithCategories, loadCatalogStore, type CatalogRepositoryClient } from "../apps/api-server/src/db/catalog-repository";
+import { createCatalogStore, insertGameWithCategories, loadCatalogStore, updateGameMetadata, type CatalogRepositoryClient } from "../apps/api-server/src/db/catalog-repository";
 
 describe("catalog repository transactions", () => {
   it("treats persistent catalog metadata as authoritative over demo defaults", async () => {
@@ -11,6 +11,8 @@ describe("catalog repository transactions", () => {
             rows: [{
               id: "game-aurora",
               title: "Aurora Production",
+              author: "Production Studio",
+              description: "Persistent catalog description",
               slug: "aurora-production",
               engine: "renpy",
               adapter_id: "renpy-memory-provider",
@@ -30,6 +32,8 @@ describe("catalog repository transactions", () => {
     await loadCatalogStore(client, store);
     expect(store.games.get("game-aurora")).toMatchObject({
       title: "Aurora Production",
+      author: "Production Studio",
+      description: "Persistent catalog description",
       slug: "aurora-production",
       status: "archived",
       subscription_tier: "vip",
@@ -50,6 +54,8 @@ describe("catalog repository transactions", () => {
     await insertGameWithCategories(client, {
       id: "game-transaction",
       title: "Transaction",
+      author: "Test Author",
+      description: "Test Description",
       slug: "transaction",
       engine: "renpy",
       adapter_id: "renpy-memory-provider",
@@ -116,6 +122,7 @@ describe("catalog repository transactions", () => {
 
     expect(store.games.get("game-multi-category")?.genres).toEqual(["Drama", "Mystery"]);
     expect(store.gameCategories.get("game-multi-category")).toEqual(["category-drama", "category-mystery"]);
+    expect(store.games.get("game-multi-category")).toMatchObject({ author: "", description: "" });
   });
 
   it("rolls back when a category link fails", async () => {
@@ -130,6 +137,8 @@ describe("catalog repository transactions", () => {
     await expect(insertGameWithCategories(client, {
       id: "game-rollback",
       title: "Rollback",
+      author: "Test Author",
+      description: "Test Description",
       slug: "rollback",
       engine: "renpy",
       adapter_id: "renpy-memory-provider",
@@ -141,5 +150,19 @@ describe("catalog repository transactions", () => {
       translation_version: "0.0.0",
     }, ["category-drama"])).rejects.toThrow("category link failed");
     expect(queries.at(-1)).toBe("ROLLBACK");
+  });
+
+  it("persists title metadata without changing identity or release fields", async () => {
+    let values: readonly unknown[] | undefined;
+    const client: CatalogRepositoryClient = {
+      async query(text, queryValues) {
+        if (text.startsWith("UPDATE games SET title")) values = queryValues;
+        return { rows: [] };
+      },
+    };
+
+    await updateGameMetadata(client, "game-metadata", "Game title", "Studio", "A short description.", "https://cdn.example.test/game.webp");
+
+    expect(values).toEqual(["Game title", "Studio", "A short description.", "https://cdn.example.test/game.webp", "game-metadata"]);
   });
 });

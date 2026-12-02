@@ -86,6 +86,23 @@ describe("Ren'Py adapter", () => {
     });
   });
 
+  it("detects the Ren'Py runtime version from script_version.txt tuples", () => {
+    const root = mkdtempSync(join(tmpdir(), "lumatl-script-version-"));
+    mkdirSync(join(root, "game"));
+    writeFileSync(join(root, "game", "script.rpy"), "label start:\n    return\n");
+    writeFileSync(join(root, "game", "script_version.txt"), "(7, 5, 3)\n");
+    writeFileSync(join(root, "TheFixer.exe"), "fixture");
+
+    expect(verifyRenpyInstallation({
+      path: root,
+      expected_version: "7.5.3",
+      identity_rules: { executable_names: ["TheFixer.exe"], required_files: ["game/script_version.txt"] },
+    })).toMatchObject({
+      accepted: true,
+      detected_version: "7.5.3",
+    });
+  });
+
   it("does not scan beyond the supplied discovery roots and detects the game version", () => {
     const root = mkdtempSync(join(tmpdir(), "lumatl-discovery-"));
     const gameRoot = join(root, "Aurora Letters");
@@ -124,4 +141,37 @@ describe("Ren'Py adapter", () => {
     expect(bootstrap).toContain('ready.get("type")');
     expect(bootstrap).not.toContain("urllib.request");
   });
+
+  it("uses both supported full-line and text-token hooks without probing unknown config", () => {
+    const bootstrap = readFileSync(join(process.cwd(), "packages/renpy-adapter/bootstrap/lumatl_bootstrap.rpy"), "utf8");
+    expect(bootstrap).toContain("config.say_menu_text_filter = _lumatl_replace_text");
+    expect(bootstrap).not.toContain("config.say_menu_text_filters.append(lumatl_translate)");
+    expect(bootstrap).toContain("config.replace_text = _lumatl_replace_text");
+  });
+
+  it("normalizes Python 2 provider responses before Ren'Py string coercion", () => {
+    const bootstrap = readFileSync(join(process.cwd(), "packages/renpy-adapter/bootstrap/lumatl_bootstrap.rpy"), "utf8");
+    expect(bootstrap).toContain("isinstance(_lumatl_translated, unicode)");
+    expect(bootstrap).toContain('_lumatl_translated.encode("utf-8")');
+  });
+
+  it("replaces the game's Latin-only fonts with Ren'Py's Cyrillic-capable fonts", () => {
+    const bootstrap = readFileSync(join(process.cwd(), "packages/renpy-adapter/bootstrap/lumatl_bootstrap.rpy"), "utf8");
+    expect(bootstrap).toContain('("BRLNSR.TTF", "DejaVuSans.ttf")');
+    expect(bootstrap).toContain('("BRLNSB.TTF", "DejaVuSans-Bold.ttf")');
+    expect(bootstrap).toContain('("BRLNSDB.TTF", "DejaVuSans-Bold.ttf")');
+    expect(bootstrap).toContain('for _lumatl_original_font, _lumatl_cyrillic_font in _lumatl_font_replacements:');
+    expect(bootstrap).not.toContain('if "BRLNSR.TTF" in renpy.config.searchpath:');
+    expect(bootstrap).toContain('"DejaVuSans.ttf"');
+    expect(bootstrap).toContain('"DejaVuSans-Bold.ttf"');
+  });
+
+  it("caches repeated text requests before crossing the synchronous provider pipe", () => {
+    const bootstrap = readFileSync(join(process.cwd(), "packages/renpy-adapter/bootstrap/lumatl_bootstrap.rpy"), "utf8");
+    expect(bootstrap).toContain("_lumatl_translation_cache = OrderedDict()");
+    expect(bootstrap).toContain("if text in _lumatl_translation_cache:");
+    expect(bootstrap).toContain("_lumatl_translation_cache[text] = translated");
+    expect(bootstrap).toContain("_lumatl_translation_cache.popitem(last=False)");
+  });
+
 });

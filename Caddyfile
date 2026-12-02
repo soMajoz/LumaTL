@@ -1,0 +1,38 @@
+{
+	email {$CADDY_ACME_EMAIL}
+	admin off
+}
+
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+	}
+}
+
+lumatl.ru, www.lumatl.ru {
+	import security_headers
+	@legacy_launcher_download path /downloads/LumaTL-Loader-0.7.3-x64.msi
+	redir @legacy_launcher_download /downloads/LumaTL-Loader-0.8.1-x64-setup.exe 308
+	handle_path /downloads/* {
+		root * /srv/downloads
+		header Content-Disposition "attachment"
+		file_server
+	}
+	reverse_proxy website:3000
+}
+
+api.lumatl.ru {
+	import security_headers
+	@private_metrics path /metrics
+	respond @private_metrics 404
+	reverse_proxy api:4317
+}
+
+admin.lumatl.ru {
+	import security_headers
+	reverse_proxy admin:3000
+}

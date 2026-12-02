@@ -43,6 +43,10 @@ jobs:
       - name: Workspace production builds
         run: pnpm build
 
+      - name: Windows installer packaging smoke
+        shell: pwsh
+        run: ./tools/windows-installer-smoke.ps1
+
       - name: Rust formatting
         run: cargo fmt --manifest-path apps/desktop-loader/src-tauri/Cargo.toml -- --check
 

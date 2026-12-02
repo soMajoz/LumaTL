@@ -1,0 +1,24 @@
+<svg width="700" height="920" viewBox="0 0 700 920" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="deep" x1="49" y1="38" x2="641" y2="880" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0A0D24"/>
+      <stop offset=".46" stop-color="#303A91"/>
+      <stop offset="1" stop-color="#D76353"/>
+    </linearGradient>
+    <linearGradient id="light" x1="111" y1="116" x2="537" y2="570" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F2F4FF"/>
+      <stop offset="1" stop-color="#A0AEFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="700" height="920" rx="28" fill="url(#deep)"/>
+  <path d="M97 87L605 782" stroke="url(#light)" stroke-width="2"/>
+  <path d="M594 82L74 771" stroke="#F8B59D" stroke-opacity=".7" stroke-width="2"/>
+  <circle cx="351" cy="355" r="190" stroke="#BFC7FF" stroke-opacity=".5" stroke-width="2"/>
+  <circle cx="351" cy="355" r="128" stroke="#F8B59D" stroke-opacity=".6" stroke-width="2"/>
+  <circle cx="351" cy="355" r="29" fill="#F8B59D"/>
+  <path d="M351 355L489 262" stroke="#F8B59D" stroke-width="7" stroke-linecap="round"/>
+  <text x="62" y="705" fill="#BFC7FF" font-family="Arial, sans-serif" font-size="16" letter-spacing="5">AFTERLIGHT / 02</text>
+  <text x="62" y="778" fill="#F6F4FF" font-family="Arial, sans-serif" font-weight="700" font-size="45">AFTERLIGHT</text>
+  <text x="62" y="830" fill="#F6F4FF" font-family="Arial, sans-serif" font-weight="700" font-size="45">PROTOCOL</text>
+  <text x="62" y="866" fill="#F8B59D" font-family="monospace" font-size="13" letter-spacing="3">EXACT VERSION / RU</text>
+</svg>
